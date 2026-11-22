@@ -1,0 +1,19 @@
+# All values come from the instance repo (render.py --tfvars validates them first).
+variable "project"                { type = string }
+variable "zone"                   { type = string }
+variable "vm_name"                { type = string }
+variable "machine_type"           { type = string }
+variable "image"                  { type = string }
+variable "boot_disk_gb"           { type = number }
+variable "data_disk_gb"           { type = number }
+variable "logs_disk_gb"           { type = number }
+variable "network"                { type = string }
+variable "subnetwork"             { type = string }
+variable "timezone"               { type = string }
+variable "interactive_user"       { type = string }
+variable "dockremap_uid_start"    { type = number }
+variable "dockremap_gid_start"    { type = number }
+variable "deploy_service_account" { type = string }
+variable "admin_members"          { type = list(string) }
+variable "deletion_protection"    { type = bool }
+variable "apps_root"              { type = string }

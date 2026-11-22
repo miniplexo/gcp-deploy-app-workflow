@@ -144,5 +144,37 @@ refuse "bad apps root" bash "$APPLY" "$T/vw.bundle" --apps-root "/a/../b" --app 
 check "no injected file" test ! -e "$T/PWNED"
 check "nothing outside apps root" test "$(tree "$T/home" | tr -d ' ')" = "./.gitconfig"
 
+# ---------------- render.py --tfvars ----------------
+V="$T/vm"; cp -r "$FIX" "$V"
+cat >>"$V/common.env" <<'EOT'
+GCP_PROJECT=my-proj-123
+VM_IMAGE=projects/cos-cloud/global/images/cos-117-18613-164-1
+VM_TIMEZONE=Europe/Rome
+VM_INTERACTIVE_USER=ann
+VM_DEPLOY_SERVICE_ACCOUNT=deploy@my-proj-123.iam.gserviceaccount.com
+EOT
+check "tfvars ok"       "${RENDER[@]}" --instance "$V" --tfvars
+check "tfvars content"  test "$("${RENDER[@]}" --instance "$V" --tfvars 2>/dev/null | python3 -c 'import json,sys;d=json.load(sys.stdin);print(d["vm_name"],d["data_disk_gb"],d["deletion_protection"],d["admin_members"])')" = "vault-1 20 True []"
+refuse "tfvars without VM settings" "${RENDER[@]}" --instance "$FIX" --tfvars
+for bad_line in "VM_IMAGE=projects/cos-cloud/global/images/families/cos-stable" "VM_IMAGE=cos-stable" "VM_MACHINE_TYPE=e2 small;x" \
+                "VM_DATA_DISK_GB=5" "VM_DATA_DISK_GB=99999" "VM_DEPLOY_SERVICE_ACCOUNT=not-an-email" "VM_ADMIN_MEMBERS=bob@x.com" \
+                "VM_DEPLOY_SERVICE_ACCOUNT=\${secrets.SMTP_PASSWORD}" "APPS_ROOT=/var/apps"; do
+  cp -r "$V" "$T/vmbad"; sed -i "/^${bad_line%%=*}=/d" "$T/vmbad/common.env"; printf '%s\n' "$bad_line" >>"$T/vmbad/common.env"
+  refuse "tfvars rejects: $bad_line" "${RENDER[@]}" --instance "$T/vmbad" --tfvars
+  rm -rf "$T/vmbad"
+done
+cp -r "$V" "$T/vmbad"; sed -i '/^VM_IMAGE=/d' "$T/vmbad/common.env"
+refuse "tfvars requires VM_IMAGE" "${RENDER[@]}" --instance "$T/vmbad" --tfvars; rm -rf "$T/vmbad"
+
+# ---------------- compose files are copied verbatim ----------------
+CV="$T/cv"; cp -r "$FIX" "$CV"; mkdir -p "$CV/apps/cmp/files/sub"
+printf 'x=1\n' >"$CV/apps/cmp/app.env"
+printf 'services:\n  a:\n    image: x\n    environment:\n      - T=${NOT_DEFINED_HERE}\n      - S=$${LIT}\n%%%% not a comment\n%%include nothing\n    # ${secrets.NOPE}\n' >"$CV/apps/cmp/files/docker-compose.yml"
+printf 'a: ${ALSO_UNDEFINED}\n' >"$CV/apps/cmp/files/sub/compose.yaml"
+check "verbatim render ok" "${RENDER[@]}" --instance "$CV" --app cmp --out "$T/cv.bundle"
+check "verbatim content" test "$(awk 'NR>2 && $2=="docker-compose.yml"{print $3}' "$T/cv.bundle" | base64 -d | cksum)" = "$(cksum <"$CV/apps/cmp/files/docker-compose.yml")"
+check "verbatim nested" test "$(awk 'NR>2 && $2=="sub/compose.yaml"{print $3}' "$T/cv.bundle" | base64 -d)" = 'a: ${ALSO_UNDEFINED}'
+check "verbatim mode 644" grep -q '^644 docker-compose.yml ' "$T/cv.bundle"
+
 echo "passed: $pass   failed: $failn"
 [ "$failn" = 0 ]

@@ -6,7 +6,8 @@ Standard library only. The rules are documented in README.md.
   render.py --instance DIR --app NAME --out FILE     render one app
   render.py --instance DIR --all --dry-run           check every app (no secrets needed)
   render.py --instance DIR --list-apps               print the app names
-  render.py --instance DIR --app NAME --get NAME     print one resolved, validated value (VM_NAME, GCP_ZONE, APPS_ROOT)
+  render.py --instance DIR [--app NAME] --get NAME   print one resolved, validated value (VM_NAME, GCP_ZONE, APPS_ROOT)
+  render.py --instance DIR --tfvars                  print the validated VM settings as Terraform variables (JSON)
 
 Inputs
   instance/common.env                  values shared by all apps of the instance repo
@@ -30,7 +31,9 @@ Placeholders in files
 Files and folders whose name starts with "_" are fragments and are never written out. Full-line
 comments (first non-blank character '#') are copied verbatim, never expanded. Output files whose
 name starts with ".env" are env files: substituted values get '$' -> '$$' (Docker Compose escaping)
-and unsafe values are rejected.
+and unsafe values are rejected. Compose files (compose.y*ml, docker-compose.y*ml) are copied
+VERBATIM: no placeholders, %include or %% are processed, so Docker Compose does its own ${VAR}
+interpolation from the rendered .env file next to it.
 
 Bundle format (plain text; the VM side needs only bash and base64):
   config-bundle v2
@@ -55,6 +58,7 @@ SEGMENT_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 FILL_ME = "__FILL_ME__"
 ALLOWED_MODES = {"600", "640", "644"}
 RESERVED = {".owner", ".files", ".disabled"}
+VERBATIM_RE = re.compile(r"(docker-)?compose\.ya?ml")  # copied byte for byte, never substituted
 MAX_FILES = 200
 MAX_FILE_BYTES = 256 * 1024
 MAX_TOTAL_BYTES = 2 * 1024 * 1024
@@ -64,6 +68,30 @@ GET_VALIDATORS = {
     "VM_NAME": (re.compile(r"^[a-z]([-a-z0-9]{0,61}[a-z0-9])?$"), "a GCP instance name"),
     "GCP_ZONE": (re.compile(r"^[a-z]+-[a-z]+[0-9]+-[a-z]$"), "a GCP zone such as europe-west1-b"),
     "APPS_ROOT": (re.compile(r"^/[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+){0,11}$"), "an absolute path of up to 12 simple segments"),
+}
+
+# VM settings that become Terraform variables: key -> (variable, regex, default (None = required), kind, what)
+EMAIL = r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+"
+TF_SPEC = {
+    "VM_NAME": ("vm_name", r"[a-z]([-a-z0-9]{1,22}[a-z0-9])", None, "str", "3-24 characters: lower-case letters, digits, '-'"),
+    "GCP_ZONE": ("zone", r"[a-z]+-[a-z]+[0-9]+-[a-z]", None, "str", "a GCP zone such as europe-west1-b"),
+    "GCP_PROJECT": ("project", r"[a-z][a-z0-9-]{4,28}[a-z0-9]", None, "str", "a GCP project id"),
+    "VM_MACHINE_TYPE": ("machine_type", r"[a-z0-9][a-z0-9-]{1,38}", "e2-small", "str", "a machine type such as e2-small"),
+    "VM_IMAGE": ("image", r"projects/[a-z0-9-]+/global/images/[a-z0-9][a-z0-9-]*", None, "str",
+                 "a pinned image such as projects/cos-cloud/global/images/cos-117-18613-164-1 (an image family is not accepted)"),
+    "VM_BOOT_DISK_GB": ("boot_disk_gb", r"[0-9]{2,4}", "20", "int", "a size in GB"),
+    "VM_DATA_DISK_GB": ("data_disk_gb", r"[0-9]{2,4}", "20", "int", "a size in GB"),
+    "VM_LOGS_DISK_GB": ("logs_disk_gb", r"[0-9]{2,4}", "10", "int", "a size in GB"),
+    "VM_NETWORK": ("network", r"[a-z]([-a-z0-9]{0,61}[a-z0-9])?", "default", "str", "a VPC network name"),
+    "VM_SUBNETWORK": ("subnetwork", r"([a-z]([-a-z0-9]{0,61}[a-z0-9])?)?", "", "str", "a subnetwork name or empty"),
+    "VM_TIMEZONE": ("timezone", r"[A-Za-z0-9_+/-]{1,64}", None, "str", "a timezone name such as Europe/Rome"),
+    "VM_INTERACTIVE_USER": ("interactive_user", r"[a-z_][a-z0-9_-]{0,31}", None, "str", "a Linux user name"),
+    "dockremapUIDRangeStart": ("dockremap_uid_start", r"[0-9]{1,10}", None, "int", "a number"),
+    "dockremapGIDRangeStart": ("dockremap_gid_start", r"[0-9]{1,10}", None, "int", "a number"),
+    "VM_DEPLOY_SERVICE_ACCOUNT": ("deploy_service_account", EMAIL, None, "str", "the service account e-mail the app deployments use"),
+    "VM_ADMIN_MEMBERS": ("admin_members", r"((user|group|serviceAccount):" + EMAIL + r"(,(user|group|serviceAccount):" + EMAIL + r")*)?",
+                         "", "list", "comma-separated user:/group:/serviceAccount: members, or empty"),
+    "VM_DELETION_PROTECTION": ("deletion_protection", r"(true|false)", "true", "bool", "true or false"),
 }
 
 
@@ -133,7 +161,7 @@ class Renderer:
         self.instance = Path(instance)
         self.shared = Path(shared)
         self.app = app
-        self.app_dir = self.instance / "apps" / app
+        self.app_dir = self.instance / "apps" / app if app else None
         self.dry_run = dry_run
         self.errors = []
         self.warnings = []
@@ -159,6 +187,14 @@ class Renderer:
 
     # ---- inputs ----
     def load(self):
+        if self.app is None:  # instance-level only (--tfvars, --get without --app)
+            common = self.instance / "common.env"
+            if common.is_file():
+                for k, v in parse_env(common, self.err).items():
+                    self.raw[k] = (v, "common.env")
+            else:
+                self.err(f"{common} not found")
+            return
         if not APP_RE.match(self.app):
             self.err(f"app name {self.app!r} must match {APP_RE.pattern}")
             return
@@ -371,6 +407,13 @@ class Renderer:
                 continue
             sink = set()
             self.cur_out = rel
+            if VERBATIM_RE.fullmatch(os.path.basename(rel)):
+                content = self.sources[rel].read_bytes().decode("utf-8", "strict")
+                if len(content.encode()) > MAX_FILE_BYTES:
+                    self.err(f"{rel} is larger than {MAX_FILE_BYTES} bytes")
+                files[rel] = content
+                usage[rel] = set()
+                continue
             env_mode = os.path.basename(rel).startswith(".env")
             lines = self.render_source(rel, {}, env_mode, sink, [])
             content = "\n".join(lines) + "\n"
@@ -408,6 +451,44 @@ class Renderer:
         return None if self.errors else value
 
 
+def tfvars(r):
+    """Validated VM settings as a Terraform variable dict, or None (errors are in r.errors)."""
+    r.load()
+    out = {}
+    if r.errors:
+        return None
+    for key, (var, rx, default, kind, what) in TF_SPEC.items():
+        if key in r.raw:
+            value, deps = r.get_value(key)
+            if any(d.startswith("secrets.") for d in deps):
+                r.err(f"{key} depends on a secret; it cannot be a Terraform variable")
+                continue
+        elif default is not None:
+            value = default
+        else:
+            r.err(f"{key} is required to provision a VM (common.env)")
+            continue
+        if not re.fullmatch(rx, value):
+            r.err(f"{key} must be {what}")
+            continue
+        if kind == "int":
+            out[var] = int(value)
+        elif kind == "bool":
+            out[var] = value == "true"
+        elif kind == "list":
+            out[var] = [m for m in value.split(",") if m]
+        else:
+            out[var] = value
+    vm = out.get("vm_name")
+    root = r.raw.get("APPS_ROOT") and r.get_value("APPS_ROOT")[0]
+    if vm and root is not None and not root.startswith(f"/mnt/disks/{vm}-data/"):
+        r.err(f"APPS_ROOT must be a folder below /mnt/disks/{vm}-data/ (the data disk), e.g. /mnt/disks/{vm}-data/apps")
+    for name in ("data_disk_gb", "logs_disk_gb", "boot_disk_gb"):
+        if name in out and not 10 <= out[name] <= 4000:
+            r.err(f"{name} must be between 10 and 4000")
+    return None if r.errors else out
+
+
 def build_report(app, usage, shared_keys):
     """Markdown matrix of where each secret and shared value ends up (names only, never values)."""
     by_name = {}
@@ -438,7 +519,8 @@ def main():
     ap.add_argument("--app", help="app to render")
     ap.add_argument("--all", action="store_true", help="every app (needs --dry-run)")
     ap.add_argument("--list-apps", action="store_true", help="print the app names and exit")
-    ap.add_argument("--get", metavar="NAME", help="print one resolved value (needs --app)")
+    ap.add_argument("--get", metavar="NAME", help="print one resolved value")
+    ap.add_argument("--tfvars", action="store_true", help="print the VM settings as Terraform variables (JSON)")
     ap.add_argument("--out", help="write the text bundle here (mode 600)")
     ap.add_argument("--secrets-env", default="ALL_SECRETS",
                     help="environment variable holding a JSON object of secrets (default: ALL_SECRETS)")
@@ -468,10 +550,16 @@ def main():
         for e in r.errors:
             print(f"::error::{e}" if gha else f"error: {e}", file=stream)
 
+    if args.tfvars:
+        r = Renderer(args.instance, args.shared, None, {}, True)
+        out = tfvars(r)
+        show(r, sys.stderr)
+        if out is None:
+            return 1
+        print(json.dumps(out, indent=2, sort_keys=True))
+        return 0
+
     if args.get:
-        if not args.app:
-            print("error: --get needs --app", file=sys.stderr)
-            return 2
         r = Renderer(args.instance, args.shared, args.app, {}, True)
         value = r.get(args.get)
         show(r, sys.stderr)  # stdout carries only the value

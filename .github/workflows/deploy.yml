@@ -73,11 +73,16 @@ jobs:
             printf 'bash "$d/apply-config.sh" "$d/bundle" --apps-root %q --app %q --owner %q %s\n' "$ROOT" "$APP" "$OWNER" "$ADOPT"
             printf 'cd %q/%q\n' "$ROOT" "$APP"
             cat <<'TAIL'
+          # Container-Optimized OS has no compose plugin: fall back to the docker:cli image (as in the cloud-config alias)
+          compose() {
+            if docker compose version >/dev/null 2>&1; then docker compose "$@"
+            else docker run --rm --userns=host -v /var/run/docker.sock:/var/run/docker.sock -v "$PWD:$PWD" -w "$PWD" docker:cli compose "$@"; fi
+          }
           found=0; for f in docker-compose.yml docker-compose.yaml compose.yml compose.yaml; do [ -f "$f" ] && found=1; done
           if [ "$found" = 1 ]; then
-            docker compose -p "$(basename "$PWD")" up -d --remove-orphans
+            compose -p "$(basename "$PWD")" up -d --remove-orphans
             for i in $(seq 1 20); do
-              bad="$(docker compose -p "$(basename "$PWD")" ps -a --format '{{.Name}} {{.State}}' | awk '$2!="running"{print $1}')"
+              bad="$(compose -p "$(basename "$PWD")" ps -a --format '{{.Name}} {{.State}}' | awk '$2!="running"{print $1}')"
               [ -z "$bad" ] && break; sleep 3
             done
             [ -z "$bad" ] || { echo "containers not running: $bad" >&2; exit 1; }

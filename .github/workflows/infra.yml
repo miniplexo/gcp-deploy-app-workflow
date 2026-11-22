@@ -1,0 +1,76 @@
+# Reusable workflow: provision the VM that the instance repo declares (the VM_* keys in common.env).
+# Mode "plan" is read-only; mode "apply" changes infrastructure and runs in the (reviewed) Environment.
+#
+# State: Google Cloud Storage. The instance repo supplies the bucket and prefix as Environment/repository
+# variables TF_STATE_BUCKET and TF_STATE_PREFIX; access is the Workload Identity Federation login
+# (vars GCP_INFRA_WIF_PROVIDER / GCP_INFRA_SERVICE_ACCOUNT). No key file or static credential is used.
+name: infra
+on:
+  workflow_call:
+    inputs:
+      mode:              { type: string, default: plan, description: "plan or apply" }
+      shared_repository: { type: string, required: true }
+      shared_ref:        { type: string, required: true }
+      environment:       { type: string, default: infra }
+      replace_vm:        { type: boolean, default: false, description: "force re-creating the VM (disks are kept)" }
+    outputs:
+      vm_replaced: { description: "true if the plan replaces the VM", value: "${{ jobs.infra.outputs.vm_replaced }}" }
+
+permissions: { contents: read }
+
+jobs:
+  infra:
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    permissions: { contents: read, id-token: write }
+    concurrency: { group: "infra-${{ github.repository }}", cancel-in-progress: false }
+    outputs: { vm_replaced: "${{ steps.plan.outputs.vm_replaced }}" }
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: instance, persist-credentials: false }
+      - uses: actions/checkout@v4
+        with: { repository: "${{ inputs.shared_repository }}", ref: "${{ inputs.shared_ref }}", path: shared, persist-credentials: false }
+
+      - name: Validate VM settings
+        id: vars
+        run: |
+          set -euo pipefail
+          python3 shared/scripts/render.py --instance instance --tfvars > "$RUNNER_TEMP/vm.tfvars.json"
+          echo "project=$(jq -r .project "$RUNNER_TEMP/vm.tfvars.json")" >> "$GITHUB_OUTPUT"
+
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_INFRA_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_INFRA_SERVICE_ACCOUNT }}
+      - uses: hashicorp/setup-terraform@v3
+        with: { terraform_version: "1.9.8", terraform_wrapper: false }
+
+      - name: Init (state backend from the instance repo)
+        working-directory: shared/terraform
+        env: { BUCKET: "${{ vars.TF_STATE_BUCKET }}", PREFIX: "${{ vars.TF_STATE_PREFIX }}" }
+        run: |
+          set -euo pipefail
+          [[ "$BUCKET" =~ ^[a-z0-9][a-z0-9._-]{2,62}$ ]] || { echo "TF_STATE_BUCKET is missing or invalid"; exit 1; }
+          [[ "$PREFIX" =~ ^[A-Za-z0-9._/-]{1,100}$ ]] || { echo "TF_STATE_PREFIX is missing or invalid"; exit 1; }
+          terraform init -input=false -backend-config="bucket=$BUCKET" -backend-config="prefix=$PREFIX"
+
+      - name: Plan
+        id: plan
+        working-directory: shared/terraform
+        run: |
+          set -euo pipefail
+          lock=""; [ "${{ inputs.mode }}" = plan ] && lock="-lock=false"
+          rep=""; [ "${{ inputs.replace_vm }}" = true ] && rep="-replace=module.vm.google_compute_instance.vm"
+          terraform plan -input=false $lock $rep -var-file="$RUNNER_TEMP/vm.tfvars.json" -out="$RUNNER_TEMP/tf.plan"
+          terraform show -json "$RUNNER_TEMP/tf.plan" > "$RUNNER_TEMP/plan.json"
+          # what would be replaced or destroyed?
+          jq -r '.resource_changes[] | select(.change.actions | index("delete")) | "\(.change.actions|join("+")) \(.address)"' "$RUNNER_TEMP/plan.json" | tee "$RUNNER_TEMP/destructive.txt"
+          if grep -q 'google_compute_instance.vm' "$RUNNER_TEMP/destructive.txt"; then r=true; else r=false; fi
+          echo "vm_replaced=$r" >> "$GITHUB_OUTPUT"
+          if grep -q 'google_compute_disk' "$RUNNER_TEMP/destructive.txt"; then echo "::error::the plan would delete or replace a disk"; exit 1; fi
+          { echo "### Terraform plan"; echo "VM replaced: **$r**"; echo '```'; cat "$RUNNER_TEMP/destructive.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Apply
+        if: inputs.mode == 'apply'
+        working-directory: shared/terraform
+        run: terraform apply -input=false "$RUNNER_TEMP/tf.plan"

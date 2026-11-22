@@ -1,0 +1,55 @@
+#cloud-config
+
+write_files:
+  # https://docs.docker.com/engine/security/userns-remap/
+  - path: /etc/subuid
+    content: |
+      dockremap:${dockremap_uid_start}:65536
+  - path: /etc/subgid
+    content: |
+      dockremap:${dockremap_gid_start}:65536
+  # Starts every app folder that has a compose file. Runs on every boot (idempotent), so a
+  # replaced or rebooted VM brings the apps back from the persistent data disk.
+  - path: /etc/apps-up.sh
+    permissions: "0755"
+    content: |
+      #!/bin/bash
+      set -u
+      compose() {
+        if docker compose version >/dev/null 2>&1; then docker compose "$@"
+        else docker run --rm --userns=host -v /var/run/docker.sock:/var/run/docker.sock -v "$PWD:$PWD" -w "$PWD" docker:cli compose "$@"; fi
+      }
+      ok=true
+      for d in ${apps_root}/*/; do
+        ls "$d"compose.y*ml "$d"docker-compose.y*ml >/dev/null 2>&1 || continue
+        [ -e "$d/.disabled" ] && continue
+        ( cd "$d" && compose -p "$(basename "$d")" up -d --remove-orphans ) || ok=false
+      done
+      # guest attribute: lets Terraform (and you) see the state without SSH
+      curl -s -X PUT -H 'Metadata-Flavor: Google' --data "$ok" \
+        "http://metadata.google.internal/computeMetadata/v1/instance/guest-attributes/apps/ready" >/dev/null || true
+      echo "apps-up finished, ready=$ok"
+
+bootcmd:
+  - sudo rm /etc/localtime; sudo ln -s /usr/share/zoneinfo/${timezone} /etc/localtime
+
+  # mount the data disk (fresh disks are formatted once, existing data is kept)
+  - blkid /dev/disk/by-id/scsi-0Google_PersistentDisk_${data_disk} || mkfs.ext4 -m 0 -F -E lazy_itable_init=0,lazy_journal_init=0,discard /dev/disk/by-id/scsi-0Google_PersistentDisk_${data_disk}
+  - fsck.ext4 -tvy /dev/disk/by-id/scsi-0Google_PersistentDisk_${data_disk}
+  - mkdir -p /mnt/disks/${data_disk}
+  - mount -o discard,defaults /dev/disk/by-id/scsi-0Google_PersistentDisk_${data_disk} /mnt/disks/${data_disk}
+  - mkdir -p ${apps_root}
+
+  # mount the logs disk
+  - blkid /dev/disk/by-id/scsi-0Google_PersistentDisk_${logs_disk} || mkfs.ext4 -m 0 -F -E lazy_itable_init=0,lazy_journal_init=0,discard /dev/disk/by-id/scsi-0Google_PersistentDisk_${logs_disk}
+  - fsck.ext4 -tvy /dev/disk/by-id/scsi-0Google_PersistentDisk_${logs_disk}
+  - mkdir -p /mnt/disks/${logs_disk}
+  - mount -o discard,defaults /dev/disk/by-id/scsi-0Google_PersistentDisk_${logs_disk} /mnt/disks/${logs_disk}
+
+  - usermod -aG docker ${interactive_user}
+  # enable user-namespace remapping once
+  - grep -q userns-remap /etc/docker/daemon.json || sed -i '6 a \\t"userns-remap":"default",' /etc/docker/daemon.json
+
+runcmd:
+  - systemctl restart docker
+  - bash /etc/apps-up.sh

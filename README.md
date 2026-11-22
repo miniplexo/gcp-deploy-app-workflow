@@ -34,6 +34,7 @@ tests/run.sh               self-test with a fake instance (tests/fixture); run i
 | Modes | `.env*` files 600, everything else 644, unless a profile's `modes` file says otherwise (600, 640 or 644 only). |
 | Value rules | A profile's `value-rules` lists `<glob> <regex>`: every value substituted into a matching file must match. Use it where a value lands in a shell command, a parsed config or a sourced script. |
 | Env files | In files named `.env*`, `$` in substituted values is doubled (Docker Compose escaping); values with newlines, edge spaces, a leading quote or ` #` are rejected. |
+| Compose files | `compose.y*ml` and `docker-compose.y*ml` are copied **verbatim**: no placeholders, `%include` or `%%` are processed. Docker Compose interpolates `${VAR}` itself from the rendered `.env` beside it, so every value the compose file needs must be a key in `.env`. Use `${VAR:?message}` for required values so a missing one fails loudly. The renderer cannot check these files. |
 | Comments | Full-line `#` comments are copied as they are; `%% text` lines are source-only comments. |
 
 `render.py --instance DIR --all --dry-run` checks every app without secrets (missing secrets show as `<secret:NAME>`).
@@ -54,7 +55,8 @@ Secrets: whatever the apps reference as `${secrets.NAME}`.
 
 - `APPS_ROOT` exists and is the mounted data disk (for example `/mnt/disks/<vm>-data/apps`). `apply-config.sh` never
   creates it, so a missing mount cannot silently fill the boot disk.
-- Docker with the compose plugin, and passwordless `sudo` for the deploy identity (OS Login).
+- Docker, and passwordless `sudo` for the deploy identity (OS Login). The deploy script uses `docker compose` when the
+  plugin exists and otherwise runs the `docker:cli` image, which is how Container-Optimized OS does it.
 - Services in the compose files have `restart: unless-stopped`; all persistent state is bind-mounted below `APPS_ROOT`.
 - The first-boot setup (cloud-config / Terraform) starts every app folder once, for example
   `for d in "$APPS_ROOT"/*/; do [ -e "$d/.disabled" ] || (cd "$d" && docker compose up -d); done`.
@@ -100,3 +102,29 @@ Everything is validated before anything is written; a bad bundle changes nothing
 
 The workflows on GitHub, Workload Identity Federation, the IAP SSH session, `docker compose ... ps --format` on your
 Compose version, and a running fail2ban or Compose reading the generated files. `tests/run.sh` covers the two scripts.
+
+## Provisioning the VM (Terraform)
+
+The instance repo declares the VM; this repo provides the Terraform and the workflow.
+
+* **Declare**: in `common.env` set the `VM_*`, `GCP_PROJECT`, `VM_NAME`, `GCP_ZONE`
+  keys (see the instance template). `render.py --tfvars` validates them (pinned image only, sizes, names,
+  `APPS_ROOT` must be below `/mnt/disks/<VM_NAME>-data/`, no secrets) and hands them to Terraform as JSON.
+  The instance repo never supplies HCL.
+* **State**: Google Cloud Storage only (add other providers here by adding a backend and an input). The instance
+  repo passes `TF_STATE_BUCKET` and `TF_STATE_PREFIX` (Environment variables) and its Google identity through
+  Workload Identity Federation (`GCP_INFRA_WIF_PROVIDER`, `GCP_INFRA_SERVICE_ACCOUNT`). No key file exists.
+  Use a separate `infra` Environment with required reviewers; this identity is more powerful than the deploy one.
+* **Run**: dispatch the instance workflow with `infra = plan` (read-only, `-lock=false`) or `apply`. The plan
+  summary lists every delete/replace; a plan that would delete a disk fails. Disks also have `prevent_destroy`.
+* **Forced re-provision**: dispatch with `replace_vm` ticked to re-create the VM on purpose (e.g. to pick up a new boot disk); disks are kept.
+* **Replacement**: an image or cloud-config change replaces the VM but not `<VM_NAME>-data` / `-logs`. On boot,
+  `/etc/apps-up.sh` starts every `APPS_ROOT/*/` folder with a compose file (`compose.yaml`, `compose.yml`, `docker-compose.yaml` or `.yml`) again (every boot, idempotent), so apps return
+  without a deploy. Redeploy afterwards only if you want to re-render config.
+* **Health without SSH**: the VM sets the guest attribute `apps/ready`; a Terraform `check` block reads it.
+* **Ownership**: one instance repo defines the VM (the one that runs `infra`); others sharing it only reference
+  `VM_NAME`/`GCP_ZONE`.
+
+**Not validated**: Terraform is not available where this was written, so the HCL, the `check` block, the cloud-config
+template and the workflow have never run. Run `terraform validate` and a `plan` against a scratch project first.
+The `render.py --tfvars` part is covered by `tests/run.sh`.
