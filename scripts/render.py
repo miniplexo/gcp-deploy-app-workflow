@@ -68,6 +68,13 @@ GET_VALIDATORS = {
     "VM_NAME": (re.compile(r"^[a-z]([-a-z0-9]{0,61}[a-z0-9])?$"), "a GCP instance name"),
     "GCP_ZONE": (re.compile(r"^[a-z]+-[a-z]+[0-9]+-[a-z]$"), "a GCP zone such as europe-west1-b"),
     "APPS_ROOT": (re.compile(r"^/[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+){0,11}$"), "an absolute path of up to 12 simple segments"),
+    # Google identity settings: not secret, so they live in common.env
+    "GCP_WIF_PROVIDER": (re.compile(r"^projects/[0-9]{1,20}/locations/global/workloadIdentityPools/[a-z0-9-]{4,32}/providers/[a-z0-9-]{4,32}$"), "a workload identity provider: projects/<number>/locations/global/workloadIdentityPools/<pool>/providers/<provider>"),
+    "GCP_SERVICE_ACCOUNT": (re.compile(r"^[a-z][a-z0-9-]{4,28}[a-z0-9]@[a-z][a-z0-9-]{4,28}[a-z0-9]\.iam\.gserviceaccount\.com$"), "a service account e-mail (...@<project>.iam.gserviceaccount.com)"),
+    "GCP_INFRA_WIF_PROVIDER": (re.compile(r"^projects/[0-9]{1,20}/locations/global/workloadIdentityPools/[a-z0-9-]{4,32}/providers/[a-z0-9-]{4,32}$"), "a workload identity provider: projects/<number>/locations/global/workloadIdentityPools/<pool>/providers/<provider>"),
+    "GCP_INFRA_SERVICE_ACCOUNT": (re.compile(r"^[a-z][a-z0-9-]{4,28}[a-z0-9]@[a-z][a-z0-9-]{4,28}[a-z0-9]\.iam\.gserviceaccount\.com$"), "a service account e-mail (...@<project>.iam.gserviceaccount.com)"),
+    "TF_STATE_BUCKET": (re.compile(r"^[a-z0-9][a-z0-9._-]{2,62}$"), "a Cloud Storage bucket name"),
+    "TF_STATE_PREFIX": (re.compile(r"^[A-Za-z0-9._/-]{1,100}$"), "a state path prefix"),
 }
 
 # VM settings that become Terraform variables: key -> (variable, regex, default (None = required), kind, what)

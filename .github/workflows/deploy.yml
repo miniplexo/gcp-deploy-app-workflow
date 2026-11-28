@@ -41,7 +41,8 @@ jobs:
         run: |
           set -euo pipefail
           get() { python3 -I shared/scripts/render.py --instance instance --app "$APP" --get "$1"; }
-          { echo "vm=$(get VM_NAME)"; echo "zone=$(get GCP_ZONE)"; echo "root=$(get APPS_ROOT)"; } >> "$GITHUB_OUTPUT"
+          { echo "vm=$(get VM_NAME)"; echo "zone=$(get GCP_ZONE)"; echo "root=$(get APPS_ROOT)"
+            echo "wif=$(get GCP_WIF_PROVIDER)"; echo "sa=$(get GCP_SERVICE_ACCOUNT)"; } >> "$GITHUB_OUTPUT"
 
       - name: Which secrets reached this job (names only)
         env:
@@ -58,8 +59,8 @@ jobs:
 
       - uses: google-github-actions/auth@v2
         with:
-          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
-          service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
+          workload_identity_provider: ${{ steps.vm.outputs.wif }}
+          service_account: ${{ steps.vm.outputs.sa }}
       - uses: google-github-actions/setup-gcloud@v2
 
       - name: Build the remote script (apply-config.sh and the bundle travel on stdin, never on a command line)
