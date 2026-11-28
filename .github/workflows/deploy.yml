@@ -3,6 +3,8 @@
 name: deploy-app
 on:
   workflow_call:
+    secrets:
+      ALL_SECRETS_JSON: { required: false }
     inputs:
       app: { required: true, type: string } # folder name under apps/
       shared_repository: { required: true, type: string } # e.g. my-org/deploy
@@ -43,12 +45,14 @@ jobs:
 
       - name: Which secrets reached this job (names only)
         env:
-          ALL_SECRETS: ${{ toJSON(secrets) }}
+          # ALL_SECRETS: ${{ toJSON(secrets) }}
+          ALL_SECRETS: ${{ secrets.ALL_SECRETS_JSON }}
         run: echo "$ALL_SECRETS" | jq -r 'keys[]'
 
       - name: Render the bundle
         env:
-          ALL_SECRETS: ${{ toJSON(secrets) }} # only this step sees the secrets
+          ALL_SECRETS: ${{ secrets.ALL_SECRETS_JSON }}
+          # ALL_SECRETS: ${{ toJSON(secrets) }} # only this step sees the secrets
           APP: ${{ inputs.app }}
         run: python3 -I shared/scripts/render.py --instance instance --app "$APP" --out "$RUNNER_TEMP/bundle" --mask
 
