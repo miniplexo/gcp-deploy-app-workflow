@@ -4,11 +4,11 @@ name: deploy-app
 on:
   workflow_call:
     inputs:
-      app:               { required: true,  type: string }                      # folder name under apps/
-      shared_repository: { required: true,  type: string }                      # e.g. my-org/deploy
-      shared_ref:        { required: true,  type: string }                      # same tag or commit as in the caller's `uses:` line
-      environment:       { required: false, type: string,  default: production } # GitHub Environment holding secrets and variables
-      adopt:             { required: false, type: boolean, default: false }     # take over an existing folder that has no .owner file
+      app: { required: true, type: string } # folder name under apps/
+      shared_repository: { required: true, type: string } # e.g. my-org/deploy
+      shared_ref: { required: true, type: string } # same tag or commit as in the caller's `uses:` line
+      environment: { required: false, type: string, default: production } # GitHub Environment holding secrets and variables
+      adopt: { required: false, type: boolean, default: false } # take over an existing folder that has no .owner file
     # secrets: the caller passes `secrets: inherit`
 
 permissions: {}
@@ -41,9 +41,14 @@ jobs:
           get() { python3 -I shared/scripts/render.py --instance instance --app "$APP" --get "$1"; }
           { echo "vm=$(get VM_NAME)"; echo "zone=$(get GCP_ZONE)"; echo "root=$(get APPS_ROOT)"; } >> "$GITHUB_OUTPUT"
 
+      - name: Which secrets reached this job (names only)
+        env:
+          ALL_SECRETS: ${{ toJSON(secrets) }}
+        run: echo "$ALL_SECRETS" | jq -r 'keys[]'
+
       - name: Render the bundle
         env:
-          ALL_SECRETS: ${{ toJSON(secrets) }}      # only this step sees the secrets
+          ALL_SECRETS: ${{ toJSON(secrets) }} # only this step sees the secrets
           APP: ${{ inputs.app }}
         run: python3 -I shared/scripts/render.py --instance instance --app "$APP" --out "$RUNNER_TEMP/bundle" --mask
 
