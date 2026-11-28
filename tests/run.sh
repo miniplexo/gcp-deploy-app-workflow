@@ -41,7 +41,7 @@ SEC='{"SMTP_PASSWORD":"p@ss/w$rd\"q","ACTUAL_OPENID_CLIENT_SECRET":"a","CLOUDFLA
 refuse "value-rules reject an unsafe SMTP password" env ALL_SECRETS="$SEC" "${RENDER[@]}" --instance "$FIX" --app vaultwarden --out "$T/x"
 refuse "missing secret"  env ALL_SECRETS='{}' "${RENDER[@]}" --instance "$FIX" --app vaultwarden --out "$T/x"
 refuse "unknown profile" bash -c "printf 'profile: nope\n' > '$C/apps/vaultwarden/app.yaml' && ${RENDER[*]} --instance '$C' --app vaultwarden --out '$T/x'"
-printf 'profile: vaultwarden-stack\n' > "$C/apps/vaultwarden/app.yaml"
+printf 'profile: vaultwarden-cloudflare-stack\n' > "$C/apps/vaultwarden/app.yaml"
 printf 'x=${UNDEFINED_NAME}\n' > "$C/apps/whoami/files/bad.env"
 refuse "undefined name"  "${RENDER[@]}" --instance "$C" --app whoami --out "$T/x"
 rm "$C/apps/whoami/files/bad.env"
