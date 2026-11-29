@@ -11,7 +11,6 @@ on:
       shared_ref: { required: true, type: string } # same tag or commit as in the caller's `uses:` line
       environment: { required: false, type: string, default: production } # GitHub Environment holding secrets and variables
       adopt: { required: false, type: boolean, default: false } # take over an existing folder that has no .owner file
-    # secrets: the caller passes `secrets: inherit`
 
 permissions: {}
 
@@ -44,11 +43,14 @@ jobs:
           { echo "vm=$(get VM_NAME)"; echo "zone=$(get GCP_ZONE)"; echo "root=$(get APPS_ROOT)"
             echo "wif=$(get GCP_WIF_PROVIDER)"; echo "sa=$(get GCP_SERVICE_ACCOUNT)"; } >> "$GITHUB_OUTPUT"
 
-      - name: Which secrets reached this job (names only)
+      - name: Secrets received by this job (names only)
         env:
-          # ALL_SECRETS: ${{ toJSON(secrets) }}
           ALL_SECRETS: ${{ secrets.ALL_SECRETS_JSON }}
-        run: echo "$ALL_SECRETS" | jq -r 'keys[]'
+        run: |
+          {
+            echo "### Secrets received"
+            echo "$ALL_SECRETS" | jq -r 'to_entries[] | select(.key != "github_token") | "- `\(.key)`: \(if (.value|length) > 0 then "set" else "EMPTY" end)"'
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Render the bundle
         env:
