@@ -6,7 +6,7 @@ Standard library only. The rules are documented in README.md.
   render.py --instance DIR --app NAME --out FILE     render one app
   render.py --instance DIR --all --dry-run           check every app (no secrets needed)
   render.py --instance DIR --list-apps               print the app names
-  render.py --instance DIR [--app NAME] --get NAME   print one resolved, validated value (VM_NAME, GCP_ZONE, APPS_ROOT)
+  render.py --instance DIR [--app NAME] --get NAME   print one resolved, validated value (VM_NAME, GCP_ZONE, APPS_ROOT = resolved absolute path, ...)
   render.py --instance DIR --tfvars                  print the validated VM settings as Terraform variables (JSON)
 
 Inputs
@@ -67,7 +67,10 @@ MAX_TOTAL_BYTES = 2 * 1024 * 1024
 GET_VALIDATORS = {
     "VM_NAME": (re.compile(r"^[a-z]([-a-z0-9]{0,61}[a-z0-9])?$"), "a GCP instance name"),
     "GCP_ZONE": (re.compile(r"^[a-z]+-[a-z]+[0-9]+-[a-z]$"), "a GCP zone such as europe-west1-b"),
-    "APPS_ROOT": (re.compile(r"^/[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+){0,11}$"), "an absolute path of up to 12 simple segments"),
+    # APPS_ROOT is relative to the data disk (default "apps"); --get prints the resolved absolute path
+    "APPS_ROOT": (re.compile(r"^[A-Za-z0-9_-][A-Za-z0-9._-]*(/[A-Za-z0-9_-][A-Za-z0-9._-]*){0,7}$"),
+                  "a relative folder on the data disk such as apps (simple segments, no '.' or '..', not absolute; use DATA_MOUNT to change the mount)"),
+    "DATA_MOUNT": (re.compile(r"^/[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+){0,3}$"), "an absolute mount path of up to 4 simple segments"),
     # Google identity settings: not secret, so they live in common.env
     "GCP_WIF_PROVIDER": (re.compile(r"^projects/[0-9]{1,20}/locations/global/workloadIdentityPools/[a-z0-9-]{4,32}/providers/[a-z0-9-]{4,32}$"), "a workload identity provider: projects/<number>/locations/global/workloadIdentityPools/<pool>/providers/<provider>"),
     "GCP_SERVICE_ACCOUNT": (re.compile(r"^[a-z][a-z0-9-]{4,28}[a-z0-9]@[a-z][a-z0-9-]{4,28}[a-z0-9]\.iam\.gserviceaccount\.com$"), "a service account e-mail (...@<project>.iam.gserviceaccount.com)"),
@@ -440,6 +443,8 @@ class Renderer:
         if name not in GET_VALIDATORS:
             self.err(f"--get supports only {', '.join(sorted(GET_VALIDATORS))}")
             return None
+        if name in ("APPS_ROOT", "DATA_MOUNT"):
+            return self.resolve_apps_root(name == "DATA_MOUNT")
         if name not in self.raw:
             self.err(f"{name} is not defined (common.env or apps/{self.app}/app.env)")
             return None
@@ -452,10 +457,44 @@ class Renderer:
         if not rx.fullmatch(value):
             self.err(f"{name} must be {what}")
             return None
-        if name == "APPS_ROOT" and ".." in value.split("/"):
-            self.err("APPS_ROOT must not contain '..'")
-            return None
         return None if self.errors else value
+
+    def _checked(self, key, default):
+        """Value of an optional key, validated; the default when it is not set."""
+        if key not in self.raw:
+            return default
+        self.cur_out = ""
+        value, deps = self.get_value(key)
+        if any(d.startswith("secrets.") for d in deps):
+            self.err(f"{key} depends on a secret; it cannot be used here")
+            return None
+        rx, what = GET_VALIDATORS[key]
+        if not rx.fullmatch(value) or any(seg in (".", "..") for seg in value.split("/")):
+            self.err(f"{key} must be {what}")
+            return None
+        return value
+
+    def resolve_apps_root(self, mount_only=False):
+        """DATA_MOUNT (default /mnt/disks/<VM_NAME>-data) joined with APPS_ROOT (default 'apps')."""
+        vm = self._checked("VM_NAME", None) if "VM_NAME" in self.raw else None
+        if "VM_NAME" in self.raw and vm is None:
+            return None
+        mount = self._checked("DATA_MOUNT", None)
+        if mount is None and "DATA_MOUNT" not in self.raw:
+            if vm is None:
+                self.err("VM_NAME is not defined (needed for the default data mount; or set DATA_MOUNT)")
+                return None
+            mount = f"/mnt/disks/{vm}-data"
+        rel = self._checked("APPS_ROOT", "apps")
+        if self.errors or mount is None or rel is None:
+            return None
+        if mount_only:
+            return mount
+        full = f"{mount}/{rel}"
+        if len(full.strip("/").split("/")) > 12:
+            self.err("the resolved apps folder has more than 12 path segments")
+            return None
+        return full
 
 
 def tfvars(r):
@@ -487,9 +526,12 @@ def tfvars(r):
         else:
             out[var] = value
     vm = out.get("vm_name")
-    root = r.raw.get("APPS_ROOT") and r.get_value("APPS_ROOT")[0]
-    if vm and root is not None and not root.startswith(f"/mnt/disks/{vm}-data/"):
-        r.err(f"APPS_ROOT must be a folder below /mnt/disks/{vm}-data/ (the data disk), e.g. /mnt/disks/{vm}-data/apps")
+    if "DATA_MOUNT" in r.raw:
+        r.err("DATA_MOUNT cannot be set when this repository provisions the VM: the VM mounts the data disk at /mnt/disks/<VM_NAME>-data")
+    else:
+        root = r.resolve_apps_root()
+        if root is not None:
+            out["apps_root"] = root
     for name in ("data_disk_gb", "logs_disk_gb", "boot_disk_gb"):
         if name in out and not 10 <= out[name] <= 4000:
             r.err(f"{name} must be between 10 and 4000")
