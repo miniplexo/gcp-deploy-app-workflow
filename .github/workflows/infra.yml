@@ -8,22 +8,13 @@ name: infra
 on:
   workflow_call:
     inputs:
-      mode: { type: string, default: plan, description: "plan or apply" }
+      mode:              { type: string, default: plan, description: "plan or apply" }
       shared_repository: { type: string, required: true }
-      shared_ref: { type: string, required: true }
-      environment: { type: string, default: infra }
-      replace_vm:
-        {
-          type: boolean,
-          default: false,
-          description: "force re-creating the VM (disks are kept)",
-        }
+      shared_ref:        { type: string, required: true }
+      environment:       { type: string, default: infra }
+      replace_vm:        { type: boolean, default: false, description: "force re-creating the VM (disks are kept)" }
     outputs:
-      vm_replaced:
-        {
-          description: "true if the plan replaces the VM",
-          value: "${{ jobs.infra.outputs.vm_replaced }}",
-        }
+      vm_replaced: { description: "true if the plan replaces the VM", value: "${{ jobs.infra.outputs.vm_replaced }}" }
 
 permissions: { contents: read }
 
@@ -32,20 +23,13 @@ jobs:
     runs-on: ubuntu-latest
     environment: ${{ inputs.environment }}
     permissions: { contents: read, id-token: write }
-    concurrency:
-      { group: "infra-${{ github.repository }}", cancel-in-progress: false }
+    concurrency: { group: "infra-${{ github.repository }}", cancel-in-progress: false }
     outputs: { vm_replaced: "${{ steps.plan.outputs.vm_replaced }}" }
     steps:
       - uses: actions/checkout@v4
         with: { path: instance, persist-credentials: false }
       - uses: actions/checkout@v4
-        with:
-          {
-            repository: "${{ inputs.shared_repository }}",
-            ref: "${{ inputs.shared_ref }}",
-            path: shared,
-            persist-credentials: false,
-          }
+        with: { repository: "${{ inputs.shared_repository }}", ref: "${{ inputs.shared_ref }}", path: shared, persist-credentials: false }
 
       - name: Validate VM settings
         id: vars
@@ -53,9 +37,11 @@ jobs:
           set -euo pipefail
           python3 shared/scripts/render.py --instance instance --tfvars > "$RUNNER_TEMP/vm.tfvars.json"
           get() { python3 shared/scripts/render.py --instance instance --get "$1"; }
-          { echo "project=$(jq -r .project "$RUNNER_TEMP/vm.tfvars.json")"
-            echo "wif=$(get GCP_INFRA_WIF_PROVIDER)"; echo "sa=$(get GCP_INFRA_SERVICE_ACCOUNT)"
-            echo "bucket=$(get TF_STATE_BUCKET)"; echo "prefix=$(get TF_STATE_PREFIX)"; } >> "$GITHUB_OUTPUT"
+          # assign first: a failure inside echo "$(...)" would not stop the step
+          project="$(jq -r .project "$RUNNER_TEMP/vm.tfvars.json")"
+          wif="$(get GCP_INFRA_WIF_PROVIDER)"; sa="$(get GCP_INFRA_SERVICE_ACCOUNT)"
+          bucket="$(get TF_STATE_BUCKET)"; prefix="$(get TF_STATE_PREFIX)"
+          { echo "project=$project"; echo "wif=$wif"; echo "sa=$sa"; echo "bucket=$bucket"; echo "prefix=$prefix"; } >> "$GITHUB_OUTPUT"
 
       - uses: google-github-actions/auth@v2
         with:
@@ -66,11 +52,7 @@ jobs:
 
       - name: Init (state backend from the instance repo)
         working-directory: shared/terraform
-        env:
-          {
-            BUCKET: "${{ steps.vars.outputs.bucket }}",
-            PREFIX: "${{ steps.vars.outputs.prefix }}",
-          }
+        env: { BUCKET: "${{ steps.vars.outputs.bucket }}", PREFIX: "${{ steps.vars.outputs.prefix }}" }
         run: |
           set -euo pipefail
           [[ "$BUCKET" =~ ^[a-z0-9][a-z0-9._-]{2,62}$ ]] || { echo "TF_STATE_BUCKET is missing or invalid"; exit 1; }

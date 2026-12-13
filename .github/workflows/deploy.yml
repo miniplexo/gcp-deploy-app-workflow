@@ -40,8 +40,9 @@ jobs:
         run: |
           set -euo pipefail
           get() { python3 -I shared/scripts/render.py --instance instance --app "$APP" --get "$1"; }
-          { echo "vm=$(get VM_NAME)"; echo "zone=$(get GCP_ZONE)"; echo "root=$(get APPS_ROOT)"
-            echo "wif=$(get GCP_WIF_PROVIDER)"; echo "sa=$(get GCP_SERVICE_ACCOUNT)"; } >> "$GITHUB_OUTPUT"
+          vm="$(get VM_NAME)"; zone="$(get GCP_ZONE)"; root="$(get APPS_ROOT)"
+          wif="$(get GCP_WIF_PROVIDER)"; sa="$(get GCP_SERVICE_ACCOUNT)"
+          { echo "vm=$vm"; echo "zone=$zone"; echo "root=$root"; echo "wif=$wif"; echo "sa=$sa"; } >> "$GITHUB_OUTPUT"
 
       - name: Secrets received by this job (names only)
         env:

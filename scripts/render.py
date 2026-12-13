@@ -446,7 +446,7 @@ class Renderer:
         if name in ("APPS_ROOT", "DATA_MOUNT"):
             return self.resolve_apps_root(name == "DATA_MOUNT")
         if name not in self.raw:
-            self.err(f"{name} is not defined (common.env or apps/{self.app}/app.env)")
+            self.err(f"{name} is not defined ({'common.env' if not self.app else f'common.env or apps/{self.app}/app.env'})")
             return None
         self.cur_out = ""
         value, deps = self.get_value(name)
