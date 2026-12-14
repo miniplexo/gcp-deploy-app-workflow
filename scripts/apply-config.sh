@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Write one app's rendered bundle into its folder on the VM.
 #
-# Usage: apply-config.sh BUNDLE --apps-root DIR --app NAME --owner ID [--adopt] [--dry-run]
+# Usage: apply-config.sh BUNDLE --apps-root DIR --app NAME --owner ID [--ensure-dir DIR]... [--adopt] [--dry-run]
 #        (BUNDLE may be '-' to read stdin)
 #
 # Needs only bash, base64 (coreutils) and mktemp. The bundle is data: nothing in it is executed here.
@@ -18,6 +18,8 @@
 #   * stale files: files written by the previous run (listed in .files) that are no longer part of the
 #     bundle are removed; nothing else is ever deleted.
 # Directories are created with mode 755 (containers run as other users and must be able to traverse them).
+# --ensure-dir DIR (repeatable) creates an empty folder for the app's data or logs, and its parent, if missing. DIR's
+# grandparent (the mounted disk) must already exist; nothing inside these folders is ever written, changed or removed.
 #
 # Bundle format: "config-bundle v2", "app <name>", then one line per file: "<mode> <path> <base64>".
 set -euo pipefail
@@ -33,11 +35,13 @@ usage() { sed -n '4,5p' "$0" | sed 's/^# \{0,1\}//'; }
 
 # ---- arguments ----
 bundle="" apps_root="" app="" owner="" adopt=0 dry_run=0
+ensure_dirs=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --apps-root) [ $# -ge 2 ] || die "--apps-root needs a directory"; apps_root="$2"; shift 2 ;;
     --app) [ $# -ge 2 ] || die "--app needs a name"; app="$2"; shift 2 ;;
     --owner) [ $# -ge 2 ] || die "--owner needs an id"; owner="$2"; shift 2 ;;
+    --ensure-dir) [ $# -ge 2 ] || die "--ensure-dir needs a directory"; ensure_dirs+=("$2"); shift 2 ;;
     --adopt) adopt=1; shift ;;
     --dry-run) dry_run=1; shift ;;
     -h|--help) usage; exit 0 ;;
@@ -51,6 +55,10 @@ done
 [[ "$owner" =~ ^[A-Za-z0-9._/-]{1,100}$ ]] || die "invalid --owner"
 [[ "$apps_root" =~ ^/[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+){0,11}$ ]] || die "--apps-root must be an absolute path of up to 12 simple segments"
 case "/$apps_root/" in */../*|*/./*) die "--apps-root must not contain . or .." ;; esac
+for d in ${ensure_dirs[@]+"${ensure_dirs[@]}"}; do
+  [[ "$d" =~ ^/[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+){2,11}$ ]] || die "--ensure-dir must be an absolute path of 3 to 12 simple segments: $(printf '%q' "$d")"
+  case "/$d/" in */../*|*/./*) die "--ensure-dir must not contain . or .." ;; esac
+done
 command -v base64 >/dev/null || die "base64 is required"
 
 work="$(mktemp -d)"
@@ -137,8 +145,19 @@ if [ -e "$dest" ]; then
   fi
 fi
 
+# ---- folders for data and logs: the mounted disk (grandparent) must exist, no symbolic links ----
+for d in ${ensure_dirs[@]+"${ensure_dirs[@]}"}; do
+  parent="$(dirname -- "$d")"; disk="$(dirname -- "$parent")"
+  [ -d "$disk" ] && [ ! -L "$disk" ] || die "$disk does not exist (is the disk mounted?); it is not created automatically"
+  for x in "$parent" "$d"; do
+    [ ! -L "$x" ] || die "$x is a symbolic link"
+    [ ! -e "$x" ] || [ -d "$x" ] || die "$x exists and is not a directory"
+  done
+done
+
 # ---- dry run ----
 if [ "$dry_run" = 1 ]; then
+  for d in ${ensure_dirs[@]+"${ensure_dirs[@]}"}; do printf 'would ensure folder %s\n' "$d"; done
   for i in "${!paths[@]}"; do printf 'would write %s/%s (%s)\n' "$dest" "${paths[$i]}" "${modes[$i]}"; done
   printf 'would write %s/.owner and %s/.files\n' "$dest" "$dest"
   stale=0
@@ -175,6 +194,12 @@ stage() {  # stage MODE REL CONTENT-FROM-STDIN  -> registers a temp file to be m
   cat >"$tmp"
   chmod "$mode" "$tmp"
 }
+
+for d in ${ensure_dirs[@]+"${ensure_dirs[@]}"}; do
+  parent="$(dirname -- "$d")"
+  [ -d "$parent" ] || mkdir -m 755 -- "$parent" || die "cannot create $parent"
+  [ -d "$d" ] || mkdir -m 755 -- "$d" || die "cannot create $d"
+done
 
 # ---- stage everything, then move it all into place ----
 staged_target=()

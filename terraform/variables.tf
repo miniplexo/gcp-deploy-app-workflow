@@ -14,6 +14,7 @@ variable "interactive_user"       { type = string }
 variable "dockremap_uid_start"    { type = number }
 variable "dockremap_gid_start"    { type = number }
 variable "deploy_service_account" { type = string }
+variable "service_account"        { type = string }
 variable "admin_members"          { type = list(string) }
 variable "deletion_protection"    { type = bool }
 variable "apps_root"              { type = string }

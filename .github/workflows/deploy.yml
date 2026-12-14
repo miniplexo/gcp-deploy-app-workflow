@@ -3,14 +3,17 @@
 name: deploy-app
 on:
   workflow_call:
-    secrets:
-      ALL_SECRETS_JSON: { required: false }
     inputs:
       app: { required: true, type: string } # folder name under apps/
       shared_repository: { required: true, type: string } # e.g. my-org/deploy
       shared_ref: { required: true, type: string } # same tag or commit as in the caller's `uses:` line
       environment: { required: false, type: string, default: production } # GitHub Environment holding secrets and variables
       adopt: { required: false, type: boolean, default: false } # take over an existing folder that has no .owner file
+    secrets:
+      # Secrets are always merged from two sources: those the caller passed with `secrets: inherit` (organizations)
+      # and this JSON object of {"NAME": "value"} (the caller sends `toJSON(secrets)`; the only way across repos of a
+      # personal account). A name in both places takes the value from the JSON object.
+      ADDITIONAL_SECRETS_JSON: { required: false }
 
 permissions: {}
 
@@ -40,25 +43,41 @@ jobs:
         run: |
           set -euo pipefail
           get() { python3 -I shared/scripts/render.py --instance instance --app "$APP" --get "$1"; }
+          # assign first: a failure inside echo "$(...)" would not stop the step
           vm="$(get VM_NAME)"; zone="$(get GCP_ZONE)"; root="$(get APPS_ROOT)"
+          data="$(get DATA_ROOT)"; logs="$(get LOGS_ROOT)"
           wif="$(get GCP_WIF_PROVIDER)"; sa="$(get GCP_SERVICE_ACCOUNT)"
-          { echo "vm=$vm"; echo "zone=$zone"; echo "root=$root"; echo "wif=$wif"; echo "sa=$sa"; } >> "$GITHUB_OUTPUT"
+          { echo "vm=$vm"; echo "zone=$zone"; echo "root=$root"; echo "data=$data"; echo "logs=$logs"; echo "wif=$wif"; echo "sa=$sa"; } >> "$GITHUB_OUTPUT"
 
-      - name: Secrets received by this job (names only)
+      - name: Which secrets reached this job (names only)
         env:
-          ALL_SECRETS: ${{ secrets.ALL_SECRETS_JSON }}
+          INHERITED: ${{ toJSON(secrets) }} # only these steps see the secrets
+          ADDITIONAL: ${{ secrets.ADDITIONAL_SECRETS_JSON }}
         run: |
+          set -euo pipefail
+          [ -n "$ADDITIONAL" ] || ADDITIONAL='{}'
+          names="$(jq -n --argjson a "$INHERITED" --argjson b "$ADDITIONAL" \
+            '($a | del(.github_token, .ADDITIONAL_SECRETS_JSON)) as $i
+             | {inherited: ($i | keys), additional: ($b | keys), total: (($i + $b) | length)}')"
           {
-            echo "### Secrets received"
-            echo "$ALL_SECRETS" | jq -r 'to_entries[] | select(.key != "github_token") | "- `\(.key)`: \(if (.value|length) > 0 then "set" else "EMPTY" end)"'
+            echo "### Secrets received by this job (names only)"
+            echo "- inherited: $(jq -r '.inherited | map("`" + . + "`") | join(", ") | if . == "" then "none" else . end' <<<"$names")"
+            echo "- additional: $(jq -r '.additional | map("`" + . + "`") | join(", ") | if . == "" then "none" else . end' <<<"$names")"
           } >> "$GITHUB_STEP_SUMMARY"
+          echo "$(jq -r .total <<<"$names") secret(s) in total"
 
       - name: Render the bundle
         env:
-          ALL_SECRETS: ${{ secrets.ALL_SECRETS_JSON }}
-          # ALL_SECRETS: ${{ toJSON(secrets) }} # only this step sees the secrets
+          INHERITED: ${{ toJSON(secrets) }}
+          ADDITIONAL: ${{ secrets.ADDITIONAL_SECRETS_JSON }}
           APP: ${{ inputs.app }}
-        run: python3 -I shared/scripts/render.py --instance instance --app "$APP" --out "$RUNNER_TEMP/bundle" --mask
+        run: |
+          set -euo pipefail
+          [ -n "$ADDITIONAL" ] || ADDITIONAL='{}'
+          ALL_SECRETS="$(jq -cn --argjson a "$INHERITED" --argjson b "$ADDITIONAL" \
+            '($a | del(.github_token, .ADDITIONAL_SECRETS_JSON)) + $b')"
+          export ALL_SECRETS
+          python3 -I shared/scripts/render.py --instance instance --app "$APP" --out "$RUNNER_TEMP/bundle" --mask
 
       - uses: google-github-actions/auth@v2
         with:
@@ -70,6 +89,8 @@ jobs:
         env:
           APP: ${{ inputs.app }}
           ROOT: ${{ steps.vm.outputs.root }}
+          DATA: ${{ steps.vm.outputs.data }}
+          LOGS: ${{ steps.vm.outputs.logs }}
           OWNER: ${{ github.repository }}
           ADOPT: ${{ inputs.adopt && '--adopt' || '' }}
         run: |
@@ -83,7 +104,7 @@ jobs:
             echo 'd="$(mktemp -d)"; trap '"'"'rm -rf "$d"'"'"' EXIT'
             echo "cat >\"\$d/apply-config.sh\" <<'$m'"; cat shared/scripts/apply-config.sh; echo "$m"
             echo "cat >\"\$d/bundle\" <<'$m'";           cat "$RUNNER_TEMP/bundle";           echo "$m"
-            printf 'bash "$d/apply-config.sh" "$d/bundle" --apps-root %q --app %q --owner %q %s\n' "$ROOT" "$APP" "$OWNER" "$ADOPT"
+            printf 'bash "$d/apply-config.sh" "$d/bundle" --apps-root %q --app %q --owner %q --ensure-dir %q --ensure-dir %q %s\n' "$ROOT" "$APP" "$OWNER" "$DATA/$APP" "$LOGS/$APP" "$ADOPT"
             printf 'cd %q/%q\n' "$ROOT" "$APP"
             cat <<'TAIL'
           # Container-Optimized OS has no compose plugin: fall back to the docker:cli image (as in the cloud-config alias)

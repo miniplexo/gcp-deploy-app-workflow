@@ -20,17 +20,8 @@ resource "google_compute_disk" "logs" {
   lifecycle { prevent_destroy = true }
 }
 
-# The VM runs as its own service account (no project-wide default account).
-resource "google_service_account" "vm" {
-  account_id   = "${var.vm_name}-vm"
-  display_name = "VM ${var.vm_name}"
-}
-
-resource "google_project_iam_member" "vm_logging" {
-  project = var.project
-  role    = "roles/logging.logWriter"
-  member  = "serviceAccount:${google_service_account.vm.email}"
-}
+# The VM runs WITHOUT a service account unless you give one (var.service_account, created and granted by you),
+# so this configuration never needs rights to create accounts or change project IAM.
 
 resource "google_compute_instance" "vm" {
   name                      = var.vm_name
@@ -62,10 +53,15 @@ resource "google_compute_instance" "vm" {
     # no access_config: no public IP. Apps are reached through Cloudflare Tunnel; admin access through IAP.
   }
 
-  service_account {
-    email  = google_service_account.vm.email
-    scopes = ["https://www.googleapis.com/auth/logging.write"]
+  dynamic "service_account" {
+    for_each = var.service_account == "" ? [] : [var.service_account]
+    content {
+      email  = service_account.value
+      scopes = ["https://www.googleapis.com/auth/logging.write"]
+    }
   }
+
+  tags = [var.vm_name] # the firewall rule below targets this tag
 
   shielded_instance_config {
     enable_secure_boot          = true
@@ -99,7 +95,7 @@ resource "google_compute_firewall" "iap_ssh" {
   network       = var.network
   direction     = "INGRESS"
   source_ranges = ["35.235.240.0/20"]
-  target_service_accounts = [google_service_account.vm.email]
+  target_tags   = [var.vm_name]
   allow {
     protocol = "tcp"
     ports    = ["22"]

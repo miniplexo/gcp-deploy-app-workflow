@@ -16,6 +16,7 @@ module "vm" {
   dockremap_uid_start    = var.dockremap_uid_start
   dockremap_gid_start    = var.dockremap_gid_start
   deploy_service_account = var.deploy_service_account
+  service_account        = var.service_account
   admin_members          = var.admin_members
   deletion_protection    = var.deletion_protection
   apps_root              = var.apps_root

@@ -33,8 +33,15 @@ cp -r "$FIX/common.env" "$C/common.env"
 sed -i 's/^VM_NAME=.*/VM_NAME=Bad_Name/' "$C/common.env"
 refuse "invalid VM_NAME" "${RENDER[@]}" --instance "$C" --app vaultwarden --get VM_NAME
 cp "$FIX/common.env" "$C/common.env"
-sed -i 's#^APPS_ROOT=.*#APPS_ROOT=/mnt/../etc#' "$C/common.env"
-refuse "APPS_ROOT with .." "${RENDER[@]}" --instance "$C" --app vaultwarden --get APPS_ROOT
+for bad in "/mnt/../etc" "/var/apps" "../apps" "a/../b" "./apps" "a//b" "a b" ""; do
+  sed -i "s#^APPS_ROOT=.*#APPS_ROOT=$bad#" "$C/common.env"
+  refuse "APPS_ROOT rejects '$bad'" "${RENDER[@]}" --instance "$C" --app vaultwarden --get APPS_ROOT
+  cp "$FIX/common.env" "$C/common.env"
+done
+sed -i '/^APPS_ROOT=/d' "$C/common.env"
+check "APPS_ROOT defaults to apps" test "$("${RENDER[@]}" --instance "$C" --app vaultwarden --get APPS_ROOT)" = "/mnt/disks/vault-1-data/apps"
+sed -i 's#^VM_NAME=.*#&\nAPPS_ROOT=stacks/main\nDATA_MOUNT=/mnt/disks/vault-data#' "$C/common.env"
+check "APPS_ROOT relative + DATA_MOUNT" test "$("${RENDER[@]}" --instance "$C" --app vaultwarden --get APPS_ROOT)" = "/mnt/disks/vault-data/stacks/main"
 cp "$FIX/common.env" "$C/common.env"
 
 SEC='{"SMTP_PASSWORD":"p@ss/w$rd\"q","ACTUAL_OPENID_CLIENT_SECRET":"a","CLOUDFLARED_TUNNEL_CRED":"c","CFTOKEN":"t"}'
@@ -146,19 +153,29 @@ check "nothing outside apps root" test "$(tree "$T/home" | tr -d ' ')" = "./.git
 
 # ---------------- render.py --tfvars ----------------
 V="$T/vm"; cp -r "$FIX" "$V"
+echo 'GCP_PROJECT=my-proj-123' >>"$V/gcp.env"
 cat >>"$V/common.env" <<'EOT'
-GCP_PROJECT=my-proj-123
 VM_IMAGE=projects/cos-cloud/global/images/cos-117-18613-164-1
 VM_TIMEZONE=Europe/Rome
 VM_INTERACTIVE_USER=ann
 VM_DEPLOY_SERVICE_ACCOUNT=deploy@my-proj-123.iam.gserviceaccount.com
 EOT
+# the Google keys are read only from gcp.env
+cp -r "$FIX" "$T/g1"; echo 'GCP_ZONE=europe-west1-c' >>"$T/g1/common.env"
+refuse "GCP key in common.env"  "${RENDER[@]}" --instance "$T/g1" --app vaultwarden --get VM_NAME
+cp -r "$FIX" "$T/g2"; echo 'GCP_PROJECT=my-proj-123' >>"$T/g2/apps/vaultwarden/app.env"
+refuse "GCP key in app.env"     "${RENDER[@]}" --instance "$T/g2" --app vaultwarden --get VM_NAME
+cp -r "$FIX" "$T/g3"; echo 'VM_NAME=other' >>"$T/g3/gcp.env"
+refuse "non-GCP key in gcp.env" "${RENDER[@]}" --instance "$T/g3" --app vaultwarden --get VM_NAME
+cp -r "$FIX" "$T/g4"; rm "$T/g4/gcp.env"
+refuse "missing gcp.env"        "${RENDER[@]}" --instance "$T/g4" --app vaultwarden --get GCP_ZONE
 check "tfvars ok"       "${RENDER[@]}" --instance "$V" --tfvars
+check "tfvars apps_root" test "$("${RENDER[@]}" --instance "$V" --tfvars 2>/dev/null | python3 -c 'import json,sys;print(json.load(sys.stdin)["apps_root"])')" = "/mnt/disks/vault-1-data/apps"
 check "tfvars content"  test "$("${RENDER[@]}" --instance "$V" --tfvars 2>/dev/null | python3 -c 'import json,sys;d=json.load(sys.stdin);print(d["vm_name"],d["data_disk_gb"],d["deletion_protection"],d["admin_members"])')" = "vault-1 20 True []"
 refuse "tfvars without VM settings" "${RENDER[@]}" --instance "$FIX" --tfvars
 for bad_line in "VM_IMAGE=projects/cos-cloud/global/images/families/cos-stable" "VM_IMAGE=cos-stable" "VM_MACHINE_TYPE=e2 small;x" \
                 "VM_DATA_DISK_GB=5" "VM_DATA_DISK_GB=99999" "VM_DEPLOY_SERVICE_ACCOUNT=not-an-email" "VM_ADMIN_MEMBERS=bob@x.com" \
-                "VM_DEPLOY_SERVICE_ACCOUNT=\${secrets.SMTP_PASSWORD}" "APPS_ROOT=/var/apps"; do
+                "VM_DEPLOY_SERVICE_ACCOUNT=\${secrets.SMTP_PASSWORD}" "APPS_ROOT=/var/apps" "DATA_MOUNT=/mnt/disks/other"; do
   cp -r "$V" "$T/vmbad"; sed -i "/^${bad_line%%=*}=/d" "$T/vmbad/common.env"; printf '%s\n' "$bad_line" >>"$T/vmbad/common.env"
   refuse "tfvars rejects: $bad_line" "${RENDER[@]}" --instance "$T/vmbad" --tfvars
   rm -rf "$T/vmbad"
@@ -175,6 +192,145 @@ check "verbatim render ok" "${RENDER[@]}" --instance "$CV" --app cmp --out "$T/c
 check "verbatim content" test "$(awk 'NR>2 && $2=="docker-compose.yml"{print $3}' "$T/cv.bundle" | base64 -d | cksum)" = "$(cksum <"$CV/apps/cmp/files/docker-compose.yml")"
 check "verbatim nested" test "$(awk 'NR>2 && $2=="sub/compose.yaml"{print $3}' "$T/cv.bundle" | base64 -d)" = 'a: ${ALSO_UNDEFINED}'
 check "verbatim mode 644" grep -q '^644 docker-compose.yml ' "$T/cv.bundle"
+
+# ---------------- render.py --gcp-setup ----------------
+GS="$T/gs"; cp -r "$FIX" "$GS"; echo 'GCP_PROJECT=my-proj-123' >>"$GS/gcp.env"
+SETUP=("${RENDER[@]}" --instance "$GS" --gcp-setup --repo acme/my-apps)
+check "setup renders"          "${SETUP[@]}"
+"${SETUP[@]}" 2>/dev/null | awk '/^```bash$/{n++; next} /^```$/{if(n==1) exit} n==1' >"$T/setup.sh"
+"${SETUP[@]}" 2>/dev/null >"$T/setup1.md"
+check "setup: optional VM account commands are in the script, commented" grep -q '^#   gcloud iam service-accounts create vault-1-vm ' "$T/setup1.md"
+check "setup: optional block says what to put in common.env" grep -q '^#   VM_SERVICE_ACCOUNT=vault-1-vm@my-proj-123.iam.gserviceaccount.com$' "$T/setup1.md"
+check "setup: optional block grants actAs to both accounts" test "$(grep -c 'add-iam-policy-binding vault-1-vm@my-proj-123.iam.gserviceaccount.com.*serviceAccountUser' "$T/setup1.md")" = 2
+check "setup: optional block has no live role grant" test "$(grep -c '^gcloud projects add-iam-policy-binding.*vault-1-vm@' "$T/setup1.md")" = 0
+check "setup: one script block only" test "$(grep -c '^```bash$' "$T/setup1.md")" = 1
+check "setup: writes and prints the whole gcp.env" grep -q '^cat > gcp.env <<EOF$' "$T/setup1.md"
+check "setup script is valid bash" bash -n "$T/setup.sh"
+check "setup derives names"    grep -q '^GCP_SERVICE_ACCOUNT=vault-1-deploy@my-proj-123.iam.gserviceaccount.com$' "$T/setup.sh"
+check "setup derives provider" grep -q '^GCP_WIF_PROVIDER=projects/\$NUMBER/locations/global/workloadIdentityPools/github/providers/acme-my-apps$' "$T/setup.sh"
+check "setup restricts to repo" grep -q "assertion.repository == \"acme/my-apps\"" "$T/setup.sh"
+check "setup bucket and region" grep -q 'buckets create gs://my-proj-123-tfstate .*--location europe-west1 ' "$T/setup.sh"
+check "setup --no-infra"       test "$("${SETUP[@]}" --no-infra 2>/dev/null | grep -c 'TF_STATE_BUCKET\|compute.admin\|-infra')" = 0
+check "setup: least-privilege roles" test "$(grep -c 'roles/compute.instanceAdmin.v1\|roles/compute.securityAdmin' "$T/setup.sh")" = 2
+check "setup: no account or IAM admin" test "$(grep -c 'serviceAccountAdmin\|projectIamAdmin\|roles/compute.admin' "$T/setup.sh")" = 0
+check "setup: no live VM account command unless named" test "$(grep -v '^#' "$T/setup.sh" | grep -c 'vault-1-vm')" = 0
+cp -r "$GS" "$T/gsv"; echo 'VM_SERVICE_ACCOUNT=vm-run@my-proj-123.iam.gserviceaccount.com' >>"$T/gsv/common.env"
+"${RENDER[@]}" --instance "$T/gsv" --gcp-setup --repo acme/my-apps 2>/dev/null >"$T/setupv.md"
+check "setup explains the optional VM account" test "$("${SETUP[@]}" 2>/dev/null | grep -c "OPTIONAL: a service account for the VM")" = 1
+check "setup: no explanation when it is set" test "$(grep -c "OPTIONAL: a service account for the VM" "$T/setupv.md")" = 0
+check "setup: named VM account is created (not just a comment)" grep -q '^  gcloud iam service-accounts create vm-run ' "$T/setupv.md"
+check "setup: VM account gets no role by default" test "$(grep -c '^gcloud projects add-iam-policy-binding.*vm-run@' "$T/setupv.md")" = 0
+check "setup: named VM account gets actAs grants" test "$(grep -c 'add-iam-policy-binding vm-run@my-proj-123.iam.gserviceaccount.com.*serviceAccountUser' "$T/setupv.md")" = 2
+check "tfvars service_account default empty" test "$("${RENDER[@]}" --instance "$V" --tfvars 2>/dev/null | python3 -c 'import json,sys;print(repr(json.load(sys.stdin)["service_account"]))')" = "''"
+printf 'GCP_SERVICE_ACCOUNT=ci-deploy@my-proj-123.iam.gserviceaccount.com\nTF_STATE_BUCKET=my-own-bucket\nGCP_WIF_PROVIDER=projects/42/locations/global/workloadIdentityPools/mypool/providers/myprov\n' >>"$GS/gcp.env"
+"${SETUP[@]}" 2>/dev/null >"$T/setup2.md"
+check "setup keeps your values" grep -q '^GCP_SERVICE_ACCOUNT=ci-deploy@my-proj-123.iam.gserviceaccount.com$' "$T/setup2.md"
+check "setup keeps your bucket" grep -q '^TF_STATE_BUCKET=my-own-bucket$' "$T/setup2.md"
+check "setup does not create your bucket" test "$(grep -c 'buckets create\|buckets update' "$T/setup2.md")" = 0
+check "setup still grants your bucket" grep -q 'buckets add-iam-policy-binding gs://my-own-bucket' "$T/setup2.md"
+check "setup keeps your provider (number)" grep -q '^GCP_WIF_PROVIDER=projects/42/locations/global/workloadIdentityPools/mypool/providers/myprov$' "$T/setup2.md"
+check "setup checks the project number" grep -q 'NUMBER" = 42' "$T/setup2.md"
+refuse "setup needs --repo"    "${RENDER[@]}" --instance "$GS" --gcp-setup
+refuse "setup bad --repo"      "${RENDER[@]}" --instance "$GS" --gcp-setup --repo 'a b;c'
+refuse "setup needs project"   "${RENDER[@]}" --instance "$FIX" --gcp-setup --repo acme/my-apps
+cp -r "$FIX" "$T/gs2"; printf 'GCP_PROJECT=my-proj-123\nGCP_SERVICE_ACCOUNT=ci@other-proj.iam.gserviceaccount.com\n' >>"$T/gs2/gcp.env"
+refuse "setup account of another project" "${RENDER[@]}" --instance "$T/gs2" --gcp-setup --repo acme/my-apps
+cp -r "$FIX" "$T/gs3"; printf 'GCP_PROJECT=my-proj-123\n' >>"$T/gs3/gcp.env"; sed -i 's/^VM_NAME=.*/VM_NAME=a-very-long-vm-name-xxxx/' "$T/gs3/common.env"
+refuse "setup name too long"   "${RENDER[@]}" --instance "$T/gs3" --gcp-setup --repo acme/my-apps
+
+# ---------------- preflight: render.py --preflight-checks and preflight-run.py ----------------
+PF="$T/pf"; cp -r "$FIX" "$PF"
+cat >>"$PF/gcp.env" <<'EOT'
+GCP_PROJECT=my-proj-123
+GCP_WIF_PROVIDER=projects/42/locations/global/workloadIdentityPools/github/providers/acme-my-apps
+GCP_SERVICE_ACCOUNT=vault-1-deploy@my-proj-123.iam.gserviceaccount.com
+EOT
+check "preflight (deploy only)" "${RENDER[@]}" --instance "$PF" --preflight-checks
+check "preflight deploy-only has no infra checks" test "$("${RENDER[@]}" --instance "$PF" --preflight-checks 2>/dev/null | python3 -c 'import json,sys;print(sorted({c["identity"] for c in json.load(sys.stdin)["checks"]}))')" = "['deploy']"
+refuse "preflight needs the settings" "${RENDER[@]}" --instance "$FIX" --preflight-checks
+cp -r "$PF" "$T/pf2"
+cat >>"$T/pf2/gcp.env" <<'EOT'
+GCP_INFRA_WIF_PROVIDER=projects/42/locations/global/workloadIdentityPools/github/providers/acme-my-apps
+GCP_INFRA_SERVICE_ACCOUNT=vault-1-infra@my-proj-123.iam.gserviceaccount.com
+TF_STATE_BUCKET=my-bucket
+TF_STATE_PREFIX=vault-1
+EOT
+"${RENDER[@]}" --instance "$T/pf2" --preflight-checks >"$T/pf2.json" 2>/dev/null
+check "preflight with infra" test "$(python3 -c 'import json;print(sorted({c["identity"] for c in json.load(open("'"$T"'/pf2.json"))["checks"]}))')" = "['deploy', 'infra']"
+cp -r "$T/pf2" "$T/pf3"; sed -i '/^TF_STATE_PREFIX=/d' "$T/pf3/gcp.env"
+refuse "preflight: partial infra settings" "${RENDER[@]}" --instance "$T/pf3" --preflight-checks
+# the runner, against a local stand-in for the Google APIs
+cat >"$T/grants-ok.json" <<'EOT'
+{"grants": {"/v1/projects/my-proj-123:testIamPermissions": ["iap.tunnelInstances.accessViaIAP","compute.projects.get","compute.instances.create","compute.disks.create","compute.firewalls.create"],
+            "/instances/vault-1/testIamPermissions": ["compute.instances.get","compute.instances.osAdminLogin"],
+            "/storage/v1/b/my-bucket/": ["storage.objects.get","storage.objects.list","storage.objects.create","storage.objects.delete"]}}
+EOT
+cat >"$T/grants-bad.json" <<'EOT'
+{"grants": {"/v1/projects/my-proj-123:testIamPermissions": ["compute.projects.get","compute.instances.create"],
+            "/instances/vault-1/testIamPermissions": 404,
+            "/storage/v1/b/my-bucket/": 403}}
+EOT
+for scenario in ok bad; do
+  python3 "$HERE/mock_google.py" "$T/port-$scenario" "$T/grants-$scenario.json" & echo $! >>"$T/mockpids"
+done
+for _ in $(seq 1 50); do [ -s "$T/port-ok" ] && [ -s "$T/port-bad" ] && break; sleep 0.1; done
+RUN() { local sc="$1" id="$2"; shift 2; PREFLIGHT_API_BASE="http://127.0.0.1:$(cat "$T/port-$sc")" GCP_TOKEN=test-token python3 -I "$SHARED/scripts/preflight-run.py" --checks "$T/pf2.json" --identity "$id" "$@"; }
+check  "runner: all granted (deploy)" RUN ok deploy
+check  "runner: all granted (infra)"  RUN ok infra
+refuse "runner: missing access fails" RUN bad deploy
+RUN bad deploy >"$T/pf-bad-deploy.md" 2>&1
+check "runner names the missing permission" grep -q 'missing `iap.tunnelInstances.accessViaIAP`' "$T/pf-bad-deploy.md"
+check "runner prints the fix with real values" grep -q 'roles/iap.tunnelResourceAccessor --condition=None' "$T/pf-bad-deploy.md"
+check "runner: missing VM is explained" grep -q 'VM vault-1 does not exist in my-proj-123/europe-west1-b' "$T/pf-bad-deploy.md"
+check "runner: granted permission is not reported" test "$(grep -c 'compute.projects.get`' "$T/pf-bad-deploy.md")" = 0
+RUN bad infra >"$T/pf-bad-infra.md" 2>&1
+check "runner: API error is shown" grep -q 'HTTP 403 mock error 403' "$T/pf-bad-infra.md"
+refuse "runner: empty token" env -u GCP_TOKEN PREFLIGHT_API_BASE="http://127.0.0.1:1" python3 -I "$SHARED/scripts/preflight-run.py" --checks "$T/pf2.json" --identity deploy
+check "runner never prints the token" test "$(cat "$T"/pf-bad-*.md | grep -c 'test-token')" = 0
+kill $(cat "$T/mockpids") 2>/dev/null; wait 2>/dev/null
+
+# ---------------- AUTOVAR_ variables, data and logs folders ----------------
+AV="$T/av.bundle"; "${RENDER[@]}" --instance "$FIX" --app vaultwarden --out "$AV" >/dev/null 2>&1
+env_of() { awk -v f="$2" 'NR>2 && $2==f{print $3}' "$1" | base64 -d; }
+check "AUTOVAR_APP_NAME is provided"  grep -q '^AUTOVAR_APP_NAME=vaultwarden$' <(env_of "$AV" .env)
+check "AUTOVAR_DATA_ROOT default"     grep -q '^AUTOVAR_DATA_ROOT=/mnt/disks/vault-1-data/data$' <(env_of "$AV" .env)
+check "AUTOVAR_DATA_DIR per app"      grep -q '^AUTOVAR_DATA_DIR=/mnt/disks/vault-1-data/data/vaultwarden$' <(env_of "$AV" .env)
+check "AUTOVAR_LOGS_ROOT default"     grep -q '^AUTOVAR_LOGS_ROOT=/mnt/disks/vault-1-logs/logs$' <(env_of "$AV" .env)
+check "AUTOVAR_LOGS_DIR per app"      grep -q '^AUTOVAR_LOGS_DIR=/mnt/disks/vault-1-logs/logs/vaultwarden$' <(env_of "$AV" .env)
+check "profile .env content is kept"  grep -q '^ContainerUID=' <(env_of "$AV" .env)
+"${RENDER[@]}" --instance "$FIX" --app whoami --out "$T/av2.bundle" >/dev/null 2>&1
+check "an app without .env gets one"  grep -q '^AUTOVAR_DATA_DIR=/mnt/disks/vault-1-data/data/whoami$' <(env_of "$T/av2.bundle" .env)
+check "the generated .env is 600"     grep -q '^600 \.env ' "$T/av2.bundle"
+for where in common.env apps/vaultwarden/app.env gcp.env; do
+  cp -r "$FIX" "$T/avb"; echo 'AUTOVAR_DATA_DIR=/tmp' >>"$T/avb/$where"
+  refuse "AUTOVAR_ key in $where is refused" "${RENDER[@]}" --instance "$T/avb" --app vaultwarden --out "$T/avb.bundle"
+  rm -rf "$T/avb"
+done
+cp -r "$FIX" "$T/avc"; mkdir -p "$T/avc/apps/whoami/files"; printf 'AUTOVAR_APP_NAME=x\n' >"$T/avc/apps/whoami/files/.env"
+refuse "AUTOVAR_ line in an .env file is refused" "${RENDER[@]}" --instance "$T/avc" --app whoami --out "$T/avc.bundle"
+cp -r "$FIX" "$T/avd"; sed -i 's/^VM_NAME=.*/&\nDATA_ROOT=state\nLOGS_ROOT=out\nLOGS_MOUNT=\/mnt\/disks\/other/' "$T/avd/common.env"
+"${RENDER[@]}" --instance "$T/avd" --app whoami --out "$T/avd.bundle" >/dev/null 2>&1
+check "DATA_ROOT, LOGS_ROOT and LOGS_MOUNT overrides" grep -q '^AUTOVAR_LOGS_DIR=/mnt/disks/other/out/whoami$' <(env_of "$T/avd.bundle" .env)
+check "DATA_ROOT override"            grep -q '^AUTOVAR_DATA_ROOT=/mnt/disks/vault-1-data/state$' <(env_of "$T/avd.bundle" .env)
+for bad in "apps" "apps/x" "/abs" "../x"; do
+  cp -r "$FIX" "$T/ave"; sed -i "s#^VM_NAME=.*#&\nDATA_ROOT=$bad#" "$T/ave/common.env"
+  refuse "DATA_ROOT '$bad' is refused" "${RENDER[@]}" --instance "$T/ave" --app whoami --out "$T/ave.bundle"
+  rm -rf "$T/ave"
+done
+check "get DATA_ROOT"  test "$("${RENDER[@]}" --instance "$FIX" --get DATA_ROOT)" = "/mnt/disks/vault-1-data/data"
+check "get LOGS_ROOT"  test "$("${RENDER[@]}" --instance "$FIX" --get LOGS_ROOT)" = "/mnt/disks/vault-1-logs/logs"
+# apply-config.sh --ensure-dir
+DISK="$T/disk"; mkdir -p "$DISK"
+check  "ensure-dir creates folder and parent" bash "$APPLY" "$T/vw.bundle" --apps-root "$ROOT" --app vaultwarden --owner org/a --ensure-dir "$DISK/data/vaultwarden"
+check  "ensure-dir result"       test -d "$DISK/data/vaultwarden"
+check  "ensure-dir mode 755"     test "$(stat -c %a "$DISK/data/vaultwarden")" = 755
+echo keep >"$DISK/data/vaultwarden/state.db"
+check  "ensure-dir leaves content alone" bash -c "bash '$APPLY' '$T/vw.bundle' --apps-root '$ROOT' --app vaultwarden --owner org/a --ensure-dir '$DISK/data/vaultwarden' && test \"\$(cat '$DISK/data/vaultwarden/state.db')\" = keep"
+refuse "ensure-dir: disk not mounted" bash "$APPLY" "$T/vw.bundle" --apps-root "$ROOT" --app vaultwarden --owner org/a --ensure-dir "$T/nodisk2/data/x"
+refuse "ensure-dir: relative"  bash "$APPLY" "$T/vw.bundle" --apps-root "$ROOT" --app vaultwarden --owner org/a --ensure-dir "data/x"
+refuse "ensure-dir: dotdot"    bash "$APPLY" "$T/vw.bundle" --apps-root "$ROOT" --app vaultwarden --owner org/a --ensure-dir "$DISK/data/../x"
+mkdir -p "$T/real"; ln -s "$T/real" "$DISK/linked"
+refuse "ensure-dir: symlinked parent" bash "$APPLY" "$T/vw.bundle" --apps-root "$ROOT" --app vaultwarden --owner org/a --ensure-dir "$DISK/linked/x"
 
 echo "passed: $pass   failed: $failn"
 [ "$failn" = 0 ]

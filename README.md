@@ -4,18 +4,22 @@ Generic scripts, profiles and workflows that deploy apps from one or more **inst
 This repo knows nothing about any particular instance: instances supply values and secrets only.
 
 ```
-scripts/render.py          renders one app into a text bundle (Python 3, standard library only; runs on the runner)
+scripts/render.py          renders one app into a text bundle; also --get, --tfvars and --gcp-setup (Python 3, standard library only)
+scripts/preflight-run.py   runs the access checks of one account (used by preflight.yml)
 scripts/apply-config.sh    validates a bundle and writes it into the app's folder on the VM (bash + base64 + mktemp)
 profiles/<name>/           shared sources for a kind of app: files/, defaults.env, modes, value-rules
-.github/workflows/         reusable workflows: deploy.yml (one app), validate.yml (all apps, no secrets)
+.github/workflows/         reusable workflows: deploy.yml (one app), validate.yml (all apps, no secrets),
+                           infra.yml (create the VM), setup.yml (print the Google Cloud setup commands),
+                           preflight.yml (check that the Google access works and say what is missing)
+terraform/                 the VM layer used by infra.yml (root + modules/vm, GCS state backend)
 tests/run.sh               self-test with a fake instance (tests/fixture); run it before releasing a new version
 ```
 
 ## Flow
 
 1. An instance repo's workflow (push to `main`, or manual) calls `deploy.yml` once per app, one after the other.
-2. The runner checks out the instance repo and this repo (at the pinned ref), reads `VM_NAME`, `GCP_ZONE` and
-   `APPS_ROOT` (`render.py --get`, validated) and renders the app into a bundle. Only this step sees the secrets.
+2. The runner checks out the instance repo and this repo (at the pinned ref), reads `VM_NAME`, `GCP_ZONE`, the resolved
+   `APPS_ROOT` and the Google identity settings from `gcp.env` (`render.py --get`, validated) and renders the app into a bundle. Only this step sees the secrets.
 3. It signs in to Google Cloud with Workload Identity Federation and opens one IAP SSH session. `apply-config.sh`
    and the bundle travel on **stdin**, never on a command line, and are removed from the VM and the runner afterwards.
 4. On the VM (under a lock, one deployment per VM at a time) `apply-config.sh` writes `APPS_ROOT/<app>/`, then
@@ -28,7 +32,7 @@ tests/run.sh               self-test with a fake instance (tests/fixture); run i
 | Output path | A file's path under `profiles/<p>/files/` (or the app's own `files/`) is its path under `APPS_ROOT/<app>/`. |
 | Fragments | A name starting with `_` is never written; it can be pulled in with `%include _name A=value`. |
 | Overrides | A file at the same relative path in the app's own `files/` replaces the profile's file. |
-| Values | `defaults.env` (profile) < `common.env` (instance) < `apps/<app>/app.env`. One `KEY=value` per line. |
+| Values | `defaults.env` (profile) < `common.env` (instance) < `apps/<app>/app.env`. One `KEY=value` per line. The Google keys (`GCP_*`, `TF_STATE_*`) exist only in `gcp.env` and are refused anywhere else. |
 | Placeholders | `${NAME}`, `${secrets.NAME}` (GitHub secret, case-insensitive), `${sq.NAME}` (one single-quoted shell word), `$${` (literal `${`). |
 | Required values | Every `${NAME}` must resolve, otherwise the render fails. `__FILL_ME__` fails if used. `KEY=` is blank on purpose. |
 | Modes | `.env*` files 600, everything else 644, unless a profile's `modes` file says otherwise (600, 640 or 644 only). |
@@ -42,24 +46,65 @@ tests/run.sh               self-test with a fake instance (tests/fixture); run i
 ## What an instance repo provides
 
 ```
-common.env                    VM_NAME, GCP_ZONE, APPS_ROOT and values shared by its apps
+gcp.env                       GCP_PROJECT, GCP_ZONE and the Google access/state settings (only here)
+common.env                    VM_NAME, APPS_ROOT (optional) and values shared by its apps
 apps/<app>/app.yaml           optional: "profile: <name>"
 apps/<app>/app.env            values of that app
 apps/<app>/files/...          optional: extra files, or replacements of profile files
 .github/workflows/deploy.yml  the caller (see instance-repo/)
 ```
-Variables in the instance repo's Environment (not secrets): `GCP_WIF_PROVIDER`, `GCP_SERVICE_ACCOUNT`.
-Secrets: whatever the apps reference as `${secrets.NAME}`.
+The Google settings (`GCP_PROJECT`, `GCP_ZONE`, the Workload Identity provider, service accounts, state bucket) are not secrets and live in `gcp.env`, the only file that may hold them. See *Setting up a Google project* below.
+Secrets: whatever the apps reference as `${secrets.NAME}`, stored as GitHub secrets of the instance repo.
+**Two ways secrets reach the shared workflow, always merged:** the secrets passed with `secrets: inherit` (works inside one
+organization or enterprise) and the optional `ADDITIONAL_SECRETS_JSON` input, a JSON object of `{"NAME": "value"}`.
+A name present in both takes the JSON value. GitHub allows either `secrets: inherit` or an explicit `secrets:` block in
+one caller job, not both, so the caller picks one: organizations use `secrets: inherit`; with both repositories under a
+personal account `secrets: inherit` passes nothing, so send `ADDITIONAL_SECRETS_JSON: ${{ toJSON(secrets) }}` (repository-level
+secrets only). The run summary lists the received secret names (never values), split into inherited and additional.
 
 ## What the VM must provide
 
-- `APPS_ROOT` exists and is the mounted data disk (for example `/mnt/disks/<vm>-data/apps`). `apply-config.sh` never
+- `APPS_ROOT` exists and is on the mounted data disk (for example `/mnt/disks/<vm>-data/apps`). In `common.env`, `APPS_ROOT` is a folder *relative to the data disk* (default `apps`); the tools resolve it under `DATA_MOUNT` (default `/mnt/disks/<VM_NAME>-data`; set it only for a VM you did not create with this repo). `apply-config.sh` never
   creates it, so a missing mount cannot silently fill the boot disk.
 - Docker, and passwordless `sudo` for the deploy identity (OS Login). The deploy script uses `docker compose` when the
   plugin exists and otherwise runs the `docker:cli` image, which is how Container-Optimized OS does it.
-- Services in the compose files have `restart: unless-stopped`; all persistent state is bind-mounted below `APPS_ROOT`.
-- The first-boot setup (cloud-config / Terraform) starts every app folder once, for example
-  `for d in "$APPS_ROOT"/*/; do [ -e "$d/.disabled" ] || (cd "$d" && docker compose up -d); done`.
+- Services in the compose files have `restart: unless-stopped`; persistent state is bind-mounted from the `data/` and `logs/` folders (see *Data and log folders*), never from `APPS_ROOT`, which is replaced on every deploy.
+- Something that starts the app folders after a boot or a VM replacement. The Terraform cloud-config installs
+  `/etc/apps-up.sh`, which runs on every boot and starts every app folder that has a compose file (skipping `.disabled`).
+  For a VM you manage yourself, do the equivalent.
+
+## Data and log folders (AUTOVAR_ variables)
+
+```
+<data disk>/apps/<app>/     config written by the deploy; replaced on every deploy
+<data disk>/data/<app>/     persistent state; created empty if missing, never written or cleaned by the deploy
+<logs disk>/logs/<app>/     logs; same rules as data
+```
+
+Every rendered app gets these variables appended to its `.env` (a managed block; Compose reads it):
+
+| Variable | Value |
+|---|---|
+| `AUTOVAR_APP_NAME` | the app's name |
+| `AUTOVAR_DATA_ROOT` / `AUTOVAR_DATA_DIR` | `<data disk>/data` / `<data disk>/data/<app>` |
+| `AUTOVAR_LOGS_ROOT` / `AUTOVAR_LOGS_DIR` | `<logs disk>/logs` / `<logs disk>/logs/<app>` |
+
+```yaml
+services:
+  app:
+    volumes:
+      - ${AUTOVAR_DATA_DIR}/db:/data          # as many sub-folders as you need
+      - ${AUTOVAR_LOGS_DIR}:/var/log/app
+  forwarder:                                  # cross-app access is allowed on purpose
+    volumes:
+      - ${AUTOVAR_LOGS_ROOT}:/logs:ro         # e.g. one log forwarder for all apps
+```
+
+- Names starting with `AUTOVAR_` are reserved: setting one in `gcp.env`, `common.env`, `app.env`, profile defaults or an app's `.env` is refused.
+- `DATA_ROOT` (default `data`), `LOGS_ROOT` (default `logs`) and `APPS_ROOT` are relative to their disks; `LOGS_MOUNT` defaults to `/mnt/disks/<VM_NAME>-logs`. `APPS_ROOT` and `DATA_ROOT` must not overlap.
+- `apply-config.sh --ensure-dir` creates `data/<app>` and `logs/<app>` (mode 755) when missing. The disk must already be mounted and no symlinks are followed.
+- Compose files are copied verbatim, so the tools do not restrict which folders a service mounts.
+- Limitation: with userns-remap on COS, containers may not be able to write to a root-owned folder. Create sub-folders with the right owner yourself (a per-app `data.dirs` setting is not built yet).
 
 ## Guard rails in apply-config.sh
 
@@ -78,12 +123,13 @@ Everything is validated before anything is written; a bad bundle changes nothing
 ## Security notes
 
 - Render and deploy now run in one job from one commit, so the code and the config share a trust domain. Protect the
-  instance repo's `main` (reviews, no force-push) and the `production` Environment (branch rule, reviewers). Keep the
-  secrets in the Environment, not at repository level.
+  instance repo's `main` (reviews, no force-push) and the `production` Environment (branch rule, reviewers). Prefer
+  secrets in the Environment where your setup allows it (see the known limitation above: across personal-account
+  repositories they have to be repository-level).
 - The shared repo is the supply chain for every instance: pin it by tag or commit in each instance, protect its tags,
   and bump pins through reviewed pull requests. Run `tests/run.sh` before tagging.
-- Restrict the Workload Identity provider per instance, to the repository and to this workflow at an approved ref.
-  For example (check the claim names in GitHub's OIDC documentation):
+- The setup restricts the Workload Identity provider to the instance repository. Tighten it further to this workflow at
+  an approved ref. For example (check the claim names in GitHub's OIDC documentation):
   `assertion.repository == 'my-org/inst-a' && assertion.job_workflow_ref.startsWith('my-org/deploy/.github/workflows/deploy.yml@refs/tags/v1')`.
   Use one service account per instance, allowed to SSH (IAP + OS Login) only to its own VM.
 - All apps of one instance repo can reference all of its secrets. Keep sensitive apps in their own repo.
@@ -100,22 +146,25 @@ Everything is validated before anything is written; a bad bundle changes nothing
 
 ## Not tested yet
 
-The workflows on GitHub, Workload Identity Federation, the IAP SSH session, `docker compose ... ps --format` on your
-Compose version, and a running fail2ban or Compose reading the generated files. `tests/run.sh` covers the two scripts.
+The Terraform and `infra.yml`, the commands printed by `setup`, `preflight.yml` and its permission lists, the exact IAM roles, `docker compose ... ps
+--format` on your Compose version, and a running fail2ban or Compose reading the generated files. `tests/run.sh`
+covers `render.py` (including `--tfvars` and `--gcp-setup` output) and `apply-config.sh`, not the workflows or Google.
+Not built yet: tunnel/route support and a YAML parser in `render.py`.
 
 ## Provisioning the VM (Terraform)
 
 The instance repo declares the VM; this repo provides the Terraform and the workflow.
 
-* **Declare**: in `common.env` set the `VM_*`, `GCP_PROJECT`, `VM_NAME`, `GCP_ZONE`
-  keys (see the instance template). `render.py --tfvars` validates them (pinned image only, sizes, names,
-  `APPS_ROOT` must be below `/mnt/disks/<VM_NAME>-data/`, no secrets) and hands them to Terraform as JSON.
+* **Declare**: in `common.env` set `VM_NAME` and the `VM_*` keys (project and zone come from `gcp.env`;
+  see the instance template). `render.py --tfvars` validates them (pinned image only, sizes, names,
+  `APPS_ROOT` is relative to the data disk and `DATA_MOUNT` cannot be set, no secrets) and hands them to Terraform as JSON.
   The instance repo never supplies HCL.
 * **State**: Google Cloud Storage only (add other providers here by adding a backend and an input). The instance
-  repo passes `TF_STATE_BUCKET` and `TF_STATE_PREFIX` (Environment variables) and its Google identity through
-  Workload Identity Federation (`GCP_INFRA_WIF_PROVIDER`, `GCP_INFRA_SERVICE_ACCOUNT`). No key file exists.
+  repo sets `TF_STATE_BUCKET` and `TF_STATE_PREFIX` and its Google identity (`GCP_INFRA_WIF_PROVIDER`,
+  `GCP_INFRA_SERVICE_ACCOUNT`) in `gcp.env`; the identity signs in through Workload Identity Federation, no key file exists.
+  The bucket can be in another project than the VM. Terraform uses the infra identity for the state as well.
   Use a separate `infra` Environment with required reviewers; this identity is more powerful than the deploy one.
-* **Run**: dispatch the instance workflow with `infra = plan` (read-only, `-lock=false`) or `apply`. The plan
+* **Run**: dispatch the instance workflow with `infra = plan` (`-lock=false`, writes nothing; it uses the same identity as `apply`) or `apply`. The plan
   summary lists every delete/replace; a plan that would delete a disk fails. Disks also have `prevent_destroy`.
 * **Forced re-provision**: dispatch with `replace_vm` ticked to re-create the VM on purpose (e.g. to pick up a new boot disk); disks are kept.
 * **Replacement**: an image or cloud-config change replaces the VM but not `<VM_NAME>-data` / `-logs`. On boot,
@@ -128,3 +177,37 @@ The instance repo declares the VM; this repo provides the Terraform and the work
 **Not validated**: Terraform is not available where this was written, so the HCL, the `check` block, the cloud-config
 template and the workflow have never run. Run `terraform validate` and a `plan` against a scratch project first.
 The `render.py --tfvars` part is covered by `tests/run.sh`.
+
+## Setting up a Google project (first time)
+
+A workflow cannot create its own Google access, so there is one manual step. The `setup` workflow makes it copy-paste,
+and the `preflight` workflow checks the result.
+
+1. Create a Google Cloud project and link billing (not automated).
+2. In the instance repo create `gcp.env` with `GCP_PROJECT` and `GCP_ZONE`, and set `VM_NAME` in `common.env`. Any other
+   Google setting you put in `gcp.env` (a bucket name, a service account) is kept as written.
+3. Run the instance workflow with **setup** ticked. It needs no Google access. The run summary shows one script with your real values.
+4. In Google Cloud Shell (with that project selected) save the whole script as a file and run it: `cloudshell edit setup-gcp.sh`,
+   paste, save, then `bash setup-gcp.sh`. It enables the APIs, creates the service accounts, the Workload Identity pool and
+   provider (restricted to this repository), the state bucket and the role bindings, and can be run again safely. It also
+   contains, commented out, the commands for an optional service account for the VM. It ends by writing and printing the
+   complete `gcp.env`: replace the file in the repository with it and commit.
+5. Run the workflow with **preflight** ticked. It signs in as each account and asks Google which permissions it has
+   (`testIamPermissions`, nothing is created or changed), then lists what is missing with the exact commands to fix it.
+   If an account cannot even sign in, the checks for it stop there and the summary says why. Run it again after any fix.
+6. Run the deploy (or `infra`).
+
+Preflight checks: the deploy account (IAP tunnel, reading the project, logging in to the VM, using the VM's service account
+if you set one) and, when `gcp.env` has the infra settings, the infra account (creating the VM, disks and firewall rule, the
+state bucket, using the VM's service account). The permission lists come from memory of what Terraform and `gcloud compute ssh`
+use and have not been run against a real project: if a real run needs another permission, add it to `render.py`
+(`preflight_checks`).
+
+The infra workflow creates only the VM side: the VM, its two disks, the IAP firewall rule and the login role on the VM. It
+never creates service accounts or changes project IAM. The VM runs without a service account unless you set
+`VM_SERVICE_ACCOUNT` to one you created yourself (the setup script has the commands, commented out). The infra account
+therefore needs only `compute.instanceAdmin.v1` and `compute.securityAdmin` on the project plus access to the state bucket
+(not verified against a real plan yet: if Terraform names a missing permission, grant it). A state bucket you name in
+`gcp.env` is never created or changed by the setup, it only prints the access grant. Protect the infra Environment with reviewers anyway.
+Both accounts are bound to the whole repository (any workflow, branch or Environment of it); restricting by Environment is a possible hardening.
+The generated commands have not been run against a real project yet: read them before running.

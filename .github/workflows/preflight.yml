@@ -1,0 +1,108 @@
+# Reusable workflow: check that the Google access described in gcp.env actually works, and say what is missing.
+# It changes nothing: for each account it asks Google which permissions the account has (testIamPermissions).
+# If an account cannot even sign in, the checks for it stop there and the run says why and what to run.
+name: preflight
+on:
+  workflow_call:
+    inputs:
+      shared_repository: { type: string, required: true }
+      shared_ref:        { type: string, required: true }
+
+permissions: { contents: read }
+
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    permissions: { contents: read, id-token: write }
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: instance, persist-credentials: false }
+      - uses: actions/checkout@v4
+        with: { repository: "${{ inputs.shared_repository }}", ref: "${{ inputs.shared_ref }}", path: shared, persist-credentials: false }
+
+      - name: Read gcp.env (no Google access needed)
+        id: s
+        run: |
+          set -euo pipefail
+          python3 -I shared/scripts/render.py --instance instance --preflight-checks > "$RUNNER_TEMP/checks.json"
+          jq -r '.settings | to_entries[] | "\(.key)=\(.value)"' "$RUNNER_TEMP/checks.json" >> "$GITHUB_OUTPUT"
+          echo "### Preflight" >> "$GITHUB_STEP_SUMMARY"
+          echo "The settings in gcp.env and common.env are valid. Next: what each account is allowed to do." >> "$GITHUB_STEP_SUMMARY"
+
+      # ---------- deploy account ----------
+      - id: auth_deploy
+        continue-on-error: true
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ steps.s.outputs.deploy_wif }}
+          service_account: ${{ steps.s.outputs.deploy_sa }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - id: tok_deploy
+        if: steps.auth_deploy.outcome == 'success'
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          t="$(gcloud auth print-access-token 2>"$RUNNER_TEMP/tok.err")" || { head -c 600 "$RUNNER_TEMP/tok.err" >&2; exit 1; }
+          echo "::add-mask::$t"
+          echo "GCP_TOKEN=$t" >> "$GITHUB_ENV"
+      - name: Deploy account cannot sign in
+        if: steps.auth_deploy.outcome == 'failure' || steps.tok_deploy.outcome == 'failure'
+        env: { WIF: "${{ steps.s.outputs.deploy_wif }}", SA: "${{ steps.s.outputs.deploy_sa }}" }
+        run: |
+          IFS=/ read -r _ num _ _ _ pool _ <<<"$WIF"
+          {
+            echo "### The deploy account cannot sign in"
+            echo "Google refused the sign-in as \`$SA\`. Either the Workload Identity pool or provider does not exist (or does not allow this repository), or the account may not be impersonated from here. Run the setup script (Setup workflow, then Cloud Shell) first. If you ran it, this command shows the binding it should have created:"
+            echo '```bash'
+            echo "gcloud iam service-accounts add-iam-policy-binding $SA --role roles/iam.workloadIdentityUser \\"
+            echo "  --member \"principalSet://iam.googleapis.com/projects/$num/locations/global/workloadIdentityPools/$pool/attribute.repository/$GITHUB_REPOSITORY\""
+            echo '```'
+            echo "The checks of this account were skipped."
+          } >> "$GITHUB_STEP_SUMMARY"
+      - id: run_deploy
+        if: steps.tok_deploy.outcome == 'success'
+        continue-on-error: true
+        run: python3 -I shared/scripts/preflight-run.py --checks "$RUNNER_TEMP/checks.json" --identity deploy >> "$GITHUB_STEP_SUMMARY"
+
+      # ---------- infra account (only if gcp.env has the infra settings) ----------
+      - id: auth_infra
+        if: steps.s.outputs.has_infra == 'true'
+        continue-on-error: true
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ steps.s.outputs.infra_wif }}
+          service_account: ${{ steps.s.outputs.infra_sa }}
+      - id: tok_infra
+        if: steps.auth_infra.outcome == 'success'
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          t="$(gcloud auth print-access-token 2>"$RUNNER_TEMP/tok.err")" || { head -c 600 "$RUNNER_TEMP/tok.err" >&2; exit 1; }
+          echo "::add-mask::$t"
+          echo "GCP_TOKEN=$t" >> "$GITHUB_ENV"
+      - name: Infra account cannot sign in
+        if: steps.auth_infra.outcome == 'failure' || steps.tok_infra.outcome == 'failure'
+        env: { WIF: "${{ steps.s.outputs.infra_wif }}", SA: "${{ steps.s.outputs.infra_sa }}" }
+        run: |
+          IFS=/ read -r _ num _ _ _ pool _ <<<"$WIF"
+          {
+            echo "### The infra account cannot sign in"
+            echo "Google refused the sign-in as \`$SA\`. Run the setup script first; if you did, this is the binding it should have created:"
+            echo '```bash'
+            echo "gcloud iam service-accounts add-iam-policy-binding $SA --role roles/iam.workloadIdentityUser \\"
+            echo "  --member \"principalSet://iam.googleapis.com/projects/$num/locations/global/workloadIdentityPools/$pool/attribute.repository/$GITHUB_REPOSITORY\""
+            echo '```'
+            echo "The checks of this account were skipped."
+          } >> "$GITHUB_STEP_SUMMARY"
+      - id: run_infra
+        if: steps.tok_infra.outcome == 'success'
+        continue-on-error: true
+        run: python3 -I shared/scripts/preflight-run.py --checks "$RUNNER_TEMP/checks.json" --identity infra >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Result
+        if: always()
+        env:
+          OUTCOMES: "${{ steps.auth_deploy.outcome }} ${{ steps.tok_deploy.outcome }} ${{ steps.run_deploy.outcome }} ${{ steps.auth_infra.outcome }} ${{ steps.tok_infra.outcome }} ${{ steps.run_infra.outcome }}"
+        run: |
+          case " $OUTCOMES " in *" failure "*) echo "::error::Preflight found problems: see the run summary"; exit 1 ;; esac
+          echo "All checks passed." >> "$GITHUB_STEP_SUMMARY"
