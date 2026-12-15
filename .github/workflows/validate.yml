@@ -13,9 +13,9 @@ jobs:
     runs-on: ubuntu-latest
     permissions: { contents: read }
     steps:
-      - uses: actions/checkout@v4            # pin to a commit SHA in real use
+      - uses: actions/checkout@v5            # pin to a commit SHA in real use
         with: { path: instance, persist-credentials: false }
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           repository: ${{ inputs.shared_repository }}
           ref: ${{ inputs.shared_ref }}

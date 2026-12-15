@@ -15,9 +15,9 @@ jobs:
   setup:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with: { path: instance, persist-credentials: false }
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with: { repository: "${{ inputs.shared_repository }}", ref: "${{ inputs.shared_ref }}", path: shared, persist-credentials: false }
       - name: Write the commands to the run summary
         env:
