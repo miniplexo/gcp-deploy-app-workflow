@@ -44,7 +44,7 @@ sed -i 's#^VM_NAME=.*#&\nAPPS_ROOT=stacks/main\nDATA_MOUNT=/mnt/disks/vault-data
 check "APPS_ROOT relative + DATA_MOUNT" test "$("${RENDER[@]}" --instance "$C" --app vaultwarden --get APPS_ROOT)" = "/mnt/disks/vault-data/stacks/main"
 cp "$FIX/common.env" "$C/common.env"
 
-SEC='{"SMTP_PASSWORD":"p@ss/w$rd\"q","ACTUAL_OPENID_CLIENT_SECRET":"a","CLOUDFLARED_TUNNEL_CRED":"c","CFTOKEN":"t"}'
+SEC='{"SMTP_PASSWORD":"p@ss/w$rd\"q","ACTUAL_OPENID_CLIENT_SECRET":"a","CLOUDFLARED_TUNNEL_CRED":"c","CLOUDFLARE_IP_LIST_MODIFY_TOKEN":"t"}'
 refuse "value-rules reject an unsafe SMTP password" env ALL_SECRETS="$SEC" "${RENDER[@]}" --instance "$FIX" --app vaultwarden --out "$T/x"
 refuse "missing secret"  env ALL_SECRETS='{}' "${RENDER[@]}" --instance "$FIX" --app vaultwarden --out "$T/x"
 refuse "unknown profile" bash -c "printf 'profile: nope\n' > '$C/apps/vaultwarden/app.yaml' && ${RENDER[*]} --instance '$C' --app vaultwarden --out '$T/x'"
@@ -153,12 +153,11 @@ check "nothing outside apps root" test "$(tree "$T/home" | tr -d ' ')" = "./.git
 
 # ---------------- render.py --tfvars ----------------
 V="$T/vm"; cp -r "$FIX" "$V"
-echo 'GCP_PROJECT=my-proj-123' >>"$V/gcp.env"
+printf 'GCP_PROJECT=my-proj-123\nGCP_SERVICE_ACCOUNT=deploy@my-proj-123.iam.gserviceaccount.com\n' >>"$V/gcp.env"
 cat >>"$V/common.env" <<'EOT'
 VM_IMAGE=projects/cos-cloud/global/images/cos-117-18613-164-1
 VM_TIMEZONE=Europe/Rome
 VM_INTERACTIVE_USER=ann
-VM_DEPLOY_SERVICE_ACCOUNT=deploy@my-proj-123.iam.gserviceaccount.com
 EOT
 # the Google keys are read only from gcp.env
 cp -r "$FIX" "$T/g1"; echo 'GCP_ZONE=europe-west1-c' >>"$T/g1/common.env"
@@ -171,11 +170,15 @@ cp -r "$FIX" "$T/g4"; rm "$T/g4/gcp.env"
 refuse "missing gcp.env"        "${RENDER[@]}" --instance "$T/g4" --app vaultwarden --get GCP_ZONE
 check "tfvars ok"       "${RENDER[@]}" --instance "$V" --tfvars
 check "tfvars apps_root" test "$("${RENDER[@]}" --instance "$V" --tfvars 2>/dev/null | python3 -c 'import json,sys;print(json.load(sys.stdin)["apps_root"])')" = "/mnt/disks/vault-1-data/apps"
+check "tfvars: login role goes to GCP_SERVICE_ACCOUNT" test "$("${RENDER[@]}" --instance "$V" --tfvars 2>/dev/null | python3 -c 'import json,sys;print(json.load(sys.stdin)["deploy_service_account"])')" = "deploy@my-proj-123.iam.gserviceaccount.com"
+cp -r "$V" "$T/vnosa"; sed -i '/^GCP_SERVICE_ACCOUNT=/d' "$T/vnosa/gcp.env"
+refuse "tfvars needs GCP_SERVICE_ACCOUNT" "${RENDER[@]}" --instance "$T/vnosa" --tfvars
 check "tfvars content"  test "$("${RENDER[@]}" --instance "$V" --tfvars 2>/dev/null | python3 -c 'import json,sys;d=json.load(sys.stdin);print(d["vm_name"],d["data_disk_gb"],d["deletion_protection"],d["admin_members"])')" = "vault-1 20 True []"
+check "tfvars: VM account from gcp.env"  bash -c "cp -r \"$V\" \"$T/vsa\"; echo VM_SERVICE_ACCOUNT=vm-run@p.iam.gserviceaccount.com >>\"$T/vsa/gcp.env\"; python3 -I scripts/render.py --instance \"$T/vsa\" --tfvars | python3 -c \"import json,sys;print(json.load(sys.stdin)[\\\"service_account\\\"])\" | grep -qx vm-run@p.iam.gserviceaccount.com"
 refuse "tfvars without VM settings" "${RENDER[@]}" --instance "$FIX" --tfvars
 for bad_line in "VM_IMAGE=projects/cos-cloud/global/images/families/cos-stable" "VM_IMAGE=cos-stable" "VM_MACHINE_TYPE=e2 small;x" \
-                "VM_DATA_DISK_GB=5" "VM_DATA_DISK_GB=99999" "VM_DEPLOY_SERVICE_ACCOUNT=not-an-email" "VM_ADMIN_MEMBERS=bob@x.com" \
-                "VM_DEPLOY_SERVICE_ACCOUNT=\${secrets.SMTP_PASSWORD}" "APPS_ROOT=/var/apps" "DATA_MOUNT=/mnt/disks/other"; do
+                "VM_DATA_DISK_GB=5" "VM_DATA_DISK_GB=99999" "VM_ADMIN_MEMBERS=bob@x.com" \
+                "APPS_ROOT=/var/apps" "DATA_MOUNT=/mnt/disks/other"; do
   cp -r "$V" "$T/vmbad"; sed -i "/^${bad_line%%=*}=/d" "$T/vmbad/common.env"; printf '%s\n' "$bad_line" >>"$T/vmbad/common.env"
   refuse "tfvars rejects: $bad_line" "${RENDER[@]}" --instance "$T/vmbad" --tfvars
   rm -rf "$T/vmbad"
@@ -200,12 +203,28 @@ check "setup renders"          "${SETUP[@]}"
 "${SETUP[@]}" 2>/dev/null | awk '/^```bash$/{n++; next} /^```$/{if(n==1) exit} n==1' >"$T/setup.sh"
 "${SETUP[@]}" 2>/dev/null >"$T/setup1.md"
 check "setup: optional VM account commands are in the script, commented" grep -q '^#   gcloud iam service-accounts create vault-1-vm ' "$T/setup1.md"
-check "setup: optional block says what to put in common.env" grep -q '^#   VM_SERVICE_ACCOUNT=vault-1-vm@my-proj-123.iam.gserviceaccount.com$' "$T/setup1.md"
+check "setup: optional block says what to put in gcp.env" grep -q '^#   VM_SERVICE_ACCOUNT=vault-1-vm@my-proj-123.iam.gserviceaccount.com$' "$T/setup1.md"
 check "setup: optional block grants actAs to both accounts" test "$(grep -c 'add-iam-policy-binding vault-1-vm@my-proj-123.iam.gserviceaccount.com.*serviceAccountUser' "$T/setup1.md")" = 2
 check "setup: optional block has no live role grant" test "$(grep -c '^gcloud projects add-iam-policy-binding.*vault-1-vm@' "$T/setup1.md")" = 0
 check "setup: one script block only" test "$(grep -c '^```bash$' "$T/setup1.md")" = 1
 check "setup: writes and prints the whole gcp.env" grep -q '^cat > gcp.env <<EOF$' "$T/setup1.md"
 check "setup script is valid bash" bash -n "$T/setup.sh"
+check "setup: project creation commands are printed, commented" test "$(grep -c '^# gcloud projects create "\$PROJECT"' "$T/setup.sh")" = 1
+check "setup: no live project creation" test "$(grep -c '^ *gcloud projects create\|^ *gcloud billing projects link' "$T/setup.sh")" = 0
+FAKE="$T/fakebin"; mkdir -p "$FAKE"
+cat >"$FAKE/gcloud" <<'EOT'
+#!/bin/bash
+echo "$*" >>"$FAKE_LOG"
+case "$*" in "projects describe"*) exit 1;; esac
+exit 0
+EOT
+chmod +x "$FAKE/gcloud"
+FAKE_LOG="$T/gcloud.log"; : >"$FAKE_LOG"; export FAKE_LOG
+PATH="$FAKE:$PATH" bash "$T/setup.sh" >"$T/setup-out.txt" 2>&1; rc=$?
+check "setup script stops when the project cannot be read" test "$rc" = 1
+check "setup script says what to do" grep -q 'Either it does not exist, or the Google account you are signed in with cannot see it' "$T/setup-out.txt"
+check "setup script names the project in the message" grep -q 'Cannot read the project "my-proj-123"' "$T/setup-out.txt"
+check "setup script changes nothing before the project is confirmed" test "$(grep -vc '^projects describe' "$T/gcloud.log")" = 0
 check "setup derives names"    grep -q '^GCP_SERVICE_ACCOUNT=vault-1-deploy@my-proj-123.iam.gserviceaccount.com$' "$T/setup.sh"
 check "setup derives provider" grep -q '^GCP_WIF_PROVIDER=projects/\$NUMBER/locations/global/workloadIdentityPools/github/providers/acme-my-apps$' "$T/setup.sh"
 check "setup restricts to repo" grep -q "assertion.repository == \"acme/my-apps\"" "$T/setup.sh"
@@ -214,12 +233,18 @@ check "setup --no-infra"       test "$("${SETUP[@]}" --no-infra 2>/dev/null | gr
 check "setup: least-privilege roles" test "$(grep -c 'roles/compute.instanceAdmin.v1\|roles/compute.securityAdmin' "$T/setup.sh")" = 2
 check "setup: no account or IAM admin" test "$(grep -c 'serviceAccountAdmin\|projectIamAdmin\|roles/compute.admin' "$T/setup.sh")" = 0
 check "setup: no live VM account command unless named" test "$(grep -v '^#' "$T/setup.sh" | grep -c 'vault-1-vm')" = 0
-cp -r "$GS" "$T/gsv"; echo 'VM_SERVICE_ACCOUNT=vm-run@my-proj-123.iam.gserviceaccount.com' >>"$T/gsv/common.env"
+cp -r "$GS" "$T/gsv"; echo 'VM_SERVICE_ACCOUNT=vm-run@my-proj-123.iam.gserviceaccount.com' >>"$T/gsv/gcp.env"
 "${RENDER[@]}" --instance "$T/gsv" --gcp-setup --repo acme/my-apps 2>/dev/null >"$T/setupv.md"
 check "setup explains the optional VM account" test "$("${SETUP[@]}" 2>/dev/null | grep -c "OPTIONAL: a service account for the VM")" = 1
 check "setup: no explanation when it is set" test "$(grep -c "OPTIONAL: a service account for the VM" "$T/setupv.md")" = 0
 check "setup: named VM account is created (not just a comment)" grep -q '^  gcloud iam service-accounts create vm-run ' "$T/setupv.md"
 check "setup: VM account gets no role by default" test "$(grep -c '^gcloud projects add-iam-policy-binding.*vm-run@' "$T/setupv.md")" = 0
+check "setup: gcp.env output carries the named VM account" grep -q '^VM_SERVICE_ACCOUNT=vm-run@my-proj-123.iam.gserviceaccount.com$' "$T/setupv.md"
+check "setup: gcp.env output has a commented VM account line when unset" grep -q '^#VM_SERVICE_ACCOUNT=' "$T/setup1.md"
+cp -r "$GS" "$T/gsw"; echo 'VM_SERVICE_ACCOUNT=vm-run@my-proj-123.iam.gserviceaccount.com' >>"$T/gsw/common.env"
+refuse "VM_SERVICE_ACCOUNT in common.env is refused (belongs in gcp.env)" "${RENDER[@]}" --instance "$T/gsw" --gcp-setup --repo acme/my-apps
+cp -r "$GS" "$T/gsx"; echo 'VM_SERVICE_ACCOUNT=' >>"$T/gsx/gcp.env"
+check "an empty VM_SERVICE_ACCOUNT in gcp.env means none" "${RENDER[@]}" --instance "$T/gsx" --gcp-setup --repo acme/my-apps
 check "setup: named VM account gets actAs grants" test "$(grep -c 'add-iam-policy-binding vm-run@my-proj-123.iam.gserviceaccount.com.*serviceAccountUser' "$T/setupv.md")" = 2
 check "tfvars service_account default empty" test "$("${RENDER[@]}" --instance "$V" --tfvars 2>/dev/null | python3 -c 'import json,sys;print(repr(json.load(sys.stdin)["service_account"]))')" = "''"
 printf 'GCP_SERVICE_ACCOUNT=ci-deploy@my-proj-123.iam.gserviceaccount.com\nTF_STATE_BUCKET=my-own-bucket\nGCP_WIF_PROVIDER=projects/42/locations/global/workloadIdentityPools/mypool/providers/myprov\n' >>"$GS/gcp.env"

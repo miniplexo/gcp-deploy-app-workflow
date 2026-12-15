@@ -205,7 +205,7 @@ use and have not been run against a real project: if a real run needs another pe
 
 The infra workflow creates only the VM side: the VM, its two disks, the IAP firewall rule and the login role on the VM. It
 never creates service accounts or changes project IAM. The VM runs without a service account unless you set
-`VM_SERVICE_ACCOUNT` to one you created yourself (the setup script has the commands, commented out). The infra account
+`VM_SERVICE_ACCOUNT` (a `gcp.env` setting) to one you created yourself (the setup script has the commands, commented out). The infra account
 therefore needs only `compute.instanceAdmin.v1` and `compute.securityAdmin` on the project plus access to the state bucket
 (not verified against a real plan yet: if Terraform names a missing permission, grant it). A state bucket you name in
 `gcp.env` is never created or changed by the setup, it only prints the access grant. Protect the infra Environment with reviewers anyway.
