@@ -15,9 +15,26 @@ terraform/                 the VM layer used by infra.yml (root + modules/vm, GC
 tests/run.sh               self-test with a fake instance (tests/fixture); run it before releasing a new version
 ```
 
-## Flow
+## Workflows of an instance repo
 
-1. An instance repo's workflow (push to `main`, or manual) calls `deploy.yml` once per app, one after the other.
+The instance repo has five small workflow files. Each step is a workflow you can run alone; **Provision Everything** runs them in order.
+
+| Workflow | What it does | Runs on |
+|---|---|---|
+| **Provision Everything** | the default: runs 2, 3 and 4 in order; if access is not ready it fails and runs 1 to print the commands | push to `main`, manual (inputs: `app`, `adopt`) |
+| **1 Setup** | prints the Google commands and the complete `gcp.env`; needs no Google access and does not fail | manual |
+| **2 Check access** | read-only: asks Google which permissions each account has, lists what is missing with the fix commands | manual |
+| **3 Provision VM** | Terraform: creates the VM if it is missing, applies changed VM settings (disk size, machine type, image), otherwise does nothing; the plan is printed first | manual |
+| **4 Deploy Apps** | every app one after the other, or the one you name; no access check or VM step, so it is the quick redeploy | manual |
+
+On a fresh project the first **Provision Everything** run is meant to fail at the access check: run the script it printed in
+Cloud Shell, commit the `gcp.env` it prints, run again. The run is green only when the deploys succeeded.
+To manage the VM yourself, delete the `vm` job from `provision-everything.yml`, pass `vm_stage: false` to `access` and `with_infra: false` to the shared setup workflow.
+Every file pins the shared repo's tag, so a bump touches all five (let Renovate do it).
+
+## What the deploy does
+
+1. The `deploy` stage calls `deploy.yml` once per app, one after the other.
 2. The runner checks out the instance repo and this repo (at the pinned ref), reads `VM_NAME`, `GCP_ZONE`, the resolved
    `APPS_ROOT` and the Google identity settings from `gcp.env` (`render.py --get`, validated) and renders the app into a bundle. Only this step sees the secrets.
 3. It signs in to Google Cloud with Workload Identity Federation and opens one IAP SSH session. `apply-config.sh`
@@ -51,7 +68,7 @@ common.env                    VM_NAME, APPS_ROOT (optional) and values shared by
 apps/<app>/app.yaml           optional: "profile: <name>"
 apps/<app>/app.env            values of that app
 apps/<app>/files/...          optional: extra files, or replacements of profile files
-.github/workflows/deploy.yml  the caller (see instance-repo/)
+.github/workflows/*.yml          the callers: provision-everything, setup, check-access, provision-vm, deploy-apps (see instance-repo/)
 ```
 The Google settings (`GCP_PROJECT`, `GCP_ZONE`, the Workload Identity provider, service accounts, state bucket) are not secrets and live in `gcp.env`, the only file that may hold them. See *Setting up a Google project* below.
 Secrets: whatever the apps reference as `${secrets.NAME}`, stored as GitHub secrets of the instance repo.
@@ -164,9 +181,12 @@ The instance repo declares the VM; this repo provides the Terraform and the work
   `GCP_INFRA_SERVICE_ACCOUNT`) in `gcp.env`; the identity signs in through Workload Identity Federation, no key file exists.
   The bucket can be in another project than the VM. Terraform uses the infra identity for the state as well.
   Use a separate `infra` Environment with required reviewers; this identity is more powerful than the deploy one.
-* **Run**: dispatch the instance workflow with `infra = plan` (`-lock=false`, writes nothing; it uses the same identity as `apply`) or `apply`. The plan
-  summary lists every delete/replace; a plan that would delete a disk fails. Disks also have `prevent_destroy`.
-* **Forced re-provision**: dispatch with `replace_vm` ticked to re-create the VM on purpose (e.g. to pick up a new boot disk); disks are kept.
+* **Run**: the `vm` stage applies on every run. The plan summary lists every delete/replace; a plan that would delete a disk
+  fails. Disks also have `prevent_destroy`. A bigger `VM_DATA_DISK_GB` grows the disk and the boot script grows the filesystem;
+  a smaller one is refused by Terraform. A new `VM_MACHINE_TYPE` restarts the VM.
+* **Image**: `VM_IMAGE` is a pinned image or a family (`projects/cos-cloud/global/images/family/cos-stable`). The VM is replaced
+  only when this value changes; a newer image appearing inside a family does not replace it.
+* **Broken VM**: delete it (`gcloud compute instances delete`); the next run creates it again. The disks stay.
 * **Replacement**: an image or cloud-config change replaces the VM but not `<VM_NAME>-data` / `-logs`. On boot,
   `/etc/apps-up.sh` starts every `APPS_ROOT/*/` folder with a compose file (`compose.yaml`, `compose.yml`, `docker-compose.yaml` or `.yml`) again (every boot, idempotent), so apps return
   without a deploy. Redeploy afterwards only if you want to re-render config.
@@ -186,16 +206,17 @@ and the `preflight` workflow checks the result.
 1. Create a Google Cloud project and link billing (not automated).
 2. In the instance repo create `gcp.env` with `GCP_PROJECT` and `GCP_ZONE`, and set `VM_NAME` in `common.env`. Any other
    Google setting you put in `gcp.env` (a bucket name, a service account) is kept as written.
-3. Run the instance workflow with **setup** ticked. It needs no Google access. The run summary shows one script with your real values.
+3. Run the workflow. The **access** stage fails (nothing is set up yet) and the **setup** job prints one script with your real values in the run summary. It needs no Google access.
 4. In Google Cloud Shell (with that project selected) save the whole script as a file and run it: `cloudshell edit setup-gcp.sh`,
    paste, save, then `bash setup-gcp.sh`. It enables the APIs, creates the service accounts, the Workload Identity pool and
    provider (restricted to this repository), the state bucket and the role bindings, and can be run again safely. It also
    contains, commented out, the commands for an optional service account for the VM. It ends by writing and printing the
    complete `gcp.env`: replace the file in the repository with it and commit.
-5. Run the workflow with **preflight** ticked. It signs in as each account and asks Google which permissions it has
+5. Run the workflow again. The **access** stage signs in as each account and asks Google which permissions it has
    (`testIamPermissions`, nothing is created or changed), then lists what is missing with the exact commands to fix it.
    If an account cannot even sign in, the checks for it stop there and the summary says why. Run it again after any fix.
-6. Run the deploy (or `infra`).
+   The check that the deploy account can log in to the VM is skipped here, because the **vm** stage creates the VM next.
+6. The **vm** and **deploy** stages follow in the same run.
 
 Preflight checks: the deploy account (IAP tunnel, reading the project, logging in to the VM, using the VM's service account
 if you set one) and, when `gcp.env` has the infra settings, the infra account (creating the VM, disks and firewall rule, the

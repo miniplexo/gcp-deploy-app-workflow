@@ -6,7 +6,13 @@ on:
   workflow_call:
     inputs:
       shared_repository: { type: string, required: true }
-      shared_ref:        { type: string, required: true }
+      shared_ref: { type: string, required: true }
+      vm_stage:
+        {
+          type: boolean,
+          default: false,
+          description: "a VM stage follows: require the infra settings and skip the checks that need the VM to exist",
+        }
 
 permissions: { contents: read }
 
@@ -18,7 +24,13 @@ jobs:
       - uses: actions/checkout@v5
         with: { path: instance, persist-credentials: false }
       - uses: actions/checkout@v5
-        with: { repository: "${{ inputs.shared_repository }}", ref: "${{ inputs.shared_ref }}", path: shared, persist-credentials: false }
+        with:
+          {
+            repository: "${{ inputs.shared_repository }}",
+            ref: "${{ inputs.shared_ref }}",
+            path: shared,
+            persist-credentials: false,
+          }
 
       - name: Read gcp.env (no Google access needed)
         id: s
@@ -26,6 +38,10 @@ jobs:
           set -euo pipefail
           python3 -I shared/scripts/render.py --instance instance --preflight-checks > "$RUNNER_TEMP/checks.json"
           jq -r '.settings | to_entries[] | "\(.key)=\(.value)"' "$RUNNER_TEMP/checks.json" >> "$GITHUB_OUTPUT"
+          if [ "${{ inputs.vm_stage }}" = true ] && [ "$(jq -r '.settings.has_infra' "$RUNNER_TEMP/checks.json")" != true ]; then
+            echo "::error::gcp.env has no infra settings (GCP_INFRA_WIF_PROVIDER, GCP_INFRA_SERVICE_ACCOUNT, TF_STATE_BUCKET, TF_STATE_PREFIX): run the setup commands, then commit the gcp.env it prints"
+            exit 1
+          fi
           echo "### Preflight" >> "$GITHUB_STEP_SUMMARY"
           echo "The settings in gcp.env and common.env are valid. Next: what each account is allowed to do." >> "$GITHUB_STEP_SUMMARY"
 
@@ -47,7 +63,11 @@ jobs:
           echo "GCP_TOKEN=$t" >> "$GITHUB_ENV"
       - name: Deploy account cannot sign in
         if: steps.auth_deploy.outcome == 'failure' || steps.tok_deploy.outcome == 'failure'
-        env: { WIF: "${{ steps.s.outputs.deploy_wif }}", SA: "${{ steps.s.outputs.deploy_sa }}" }
+        env:
+          {
+            WIF: "${{ steps.s.outputs.deploy_wif }}",
+            SA: "${{ steps.s.outputs.deploy_sa }}",
+          }
         run: |
           IFS=/ read -r _ num _ _ _ pool _ <<<"$WIF"
           {
@@ -62,7 +82,9 @@ jobs:
       - id: run_deploy
         if: steps.tok_deploy.outcome == 'success'
         continue-on-error: true
-        run: python3 -I shared/scripts/preflight-run.py --checks "$RUNNER_TEMP/checks.json" --identity deploy >> "$GITHUB_STEP_SUMMARY"
+        run: |
+          before=""; [ "${{ inputs.vm_stage }}" = true ] && before="--before-vm"
+          python3 -I shared/scripts/preflight-run.py --checks "$RUNNER_TEMP/checks.json" --identity deploy $before >> "$GITHUB_STEP_SUMMARY"
 
       # ---------- infra account (only if gcp.env has the infra settings) ----------
       - id: auth_infra
@@ -82,7 +104,11 @@ jobs:
           echo "GCP_TOKEN=$t" >> "$GITHUB_ENV"
       - name: Infra account cannot sign in
         if: steps.auth_infra.outcome == 'failure' || steps.tok_infra.outcome == 'failure'
-        env: { WIF: "${{ steps.s.outputs.infra_wif }}", SA: "${{ steps.s.outputs.infra_sa }}" }
+        env:
+          {
+            WIF: "${{ steps.s.outputs.infra_wif }}",
+            SA: "${{ steps.s.outputs.infra_sa }}",
+          }
         run: |
           IFS=/ read -r _ num _ _ _ pool _ <<<"$WIF"
           {

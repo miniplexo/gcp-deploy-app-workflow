@@ -184,6 +184,10 @@ for bad_line in "VM_IMAGE=projects/cos-cloud/global/images/families/cos-stable" 
   rm -rf "$T/vmbad"
 done
 cp -r "$V" "$T/vmbad"; sed -i '/^VM_IMAGE=/d' "$T/vmbad/common.env"
+cp -r "$V" "$T/vfam"; sed -i 's#^VM_IMAGE=.*#VM_IMAGE=projects/cos-cloud/global/images/family/cos-stable#' "$T/vfam/common.env"
+check "tfvars accepts an image family" "${RENDER[@]}" --instance "$T/vfam" --tfvars
+check "tfvars passes the family through" test "$("${RENDER[@]}" --instance "$T/vfam" --tfvars 2>/dev/null | python3 -c 'import json,sys;print(json.load(sys.stdin)["image"])')" = "projects/cos-cloud/global/images/family/cos-stable"
+rm -rf "$T/vfam"
 refuse "tfvars requires VM_IMAGE" "${RENDER[@]}" --instance "$T/vmbad" --tfvars; rm -rf "$T/vmbad"
 
 # ---------------- compose files are copied verbatim ----------------
@@ -308,6 +312,9 @@ check "runner names the missing permission" grep -q 'missing `iap.tunnelInstance
 check "runner prints the fix with real values" grep -q 'roles/iap.tunnelResourceAccessor --condition=None' "$T/pf-bad-deploy.md"
 check "runner: missing VM is explained" grep -q 'VM vault-1 does not exist in my-proj-123/europe-west1-b' "$T/pf-bad-deploy.md"
 check "runner: granted permission is not reported" test "$(grep -c 'compute.projects.get`' "$T/pf-bad-deploy.md")" = 0
+RUN bad deploy --before-vm >"$T/pf-bv.md" 2>&1 || true
+check  "runner --before-vm: VM check is skipped, not failed" grep -q 'checked by the deploy itself, after the VM stage' "$T/pf-bv.md"
+check  "runner --before-vm: VM missing message is absent" test "$(grep -c 'does not exist in my-proj-123' "$T/pf-bv.md")" = 0
 RUN bad infra >"$T/pf-bad-infra.md" 2>&1
 check "runner: API error is shown" grep -q 'HTTP 403 mock error 403' "$T/pf-bad-infra.md"
 refuse "runner: empty token" env -u GCP_TOKEN PREFLIGHT_API_BASE="http://127.0.0.1:1" python3 -I "$SHARED/scripts/preflight-run.py" --checks "$T/pf2.json" --identity deploy

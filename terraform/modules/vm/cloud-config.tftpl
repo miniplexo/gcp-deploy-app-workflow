@@ -38,6 +38,7 @@ bootcmd:
   - fsck.ext4 -tvy /dev/disk/by-id/scsi-0Google_PersistentDisk_${data_disk}
   - mkdir -p /mnt/disks/${data_disk}
   - mount -o discard,defaults /dev/disk/by-id/scsi-0Google_PersistentDisk_${data_disk} /mnt/disks/${data_disk}
+  - resize2fs /dev/disk/by-id/scsi-0Google_PersistentDisk_${data_disk} || true   # a disk made bigger in VM_DATA_DISK_GB: grow the filesystem
   - mkdir -p ${apps_root}
 
   # mount the logs disk
@@ -45,6 +46,7 @@ bootcmd:
   - fsck.ext4 -tvy /dev/disk/by-id/scsi-0Google_PersistentDisk_${logs_disk}
   - mkdir -p /mnt/disks/${logs_disk}
   - mount -o discard,defaults /dev/disk/by-id/scsi-0Google_PersistentDisk_${logs_disk} /mnt/disks/${logs_disk}
+  - resize2fs /dev/disk/by-id/scsi-0Google_PersistentDisk_${logs_disk} || true
 
   - usermod -aG docker ${interactive_user}
   # enable user-namespace remapping once

@@ -1,5 +1,7 @@
-# Reusable workflow: provision the VM that the instance repo declares (the VM_* keys in common.env).
-# Mode "plan" is read-only; mode "apply" changes infrastructure and runs in the (reviewed) Environment.
+# Reusable workflow: make the VM match what the instance repo declares (the VM_* keys in common.env).
+# It runs on every deploy: Terraform creates the VM if it is missing, changes it when the settings changed
+# (disk size, machine type, image) and does nothing otherwise. The plan is printed to the run summary first.
+# It runs in the (optionally reviewed) Environment `infra`.
 #
 # State: Google Cloud Storage. The instance repo supplies the bucket and prefix as Environment/repository
 # variables TF_STATE_BUCKET and TF_STATE_PREFIX; access is the Workload Identity Federation login
@@ -8,13 +10,9 @@ name: infra
 on:
   workflow_call:
     inputs:
-      mode:              { type: string, default: plan, description: "plan or apply" }
       shared_repository: { type: string, required: true }
-      shared_ref:        { type: string, required: true }
-      environment:       { type: string, default: infra }
-      replace_vm:        { type: boolean, default: false, description: "force re-creating the VM (disks are kept)" }
-    outputs:
-      vm_replaced: { description: "true if the plan replaces the VM", value: "${{ jobs.infra.outputs.vm_replaced }}" }
+      shared_ref: { type: string, required: true }
+      environment: { type: string, default: infra }
 
 permissions: { contents: read }
 
@@ -23,13 +21,19 @@ jobs:
     runs-on: ubuntu-latest
     environment: ${{ inputs.environment }}
     permissions: { contents: read, id-token: write }
-    concurrency: { group: "infra-${{ github.repository }}", cancel-in-progress: false }
-    outputs: { vm_replaced: "${{ steps.plan.outputs.vm_replaced }}" }
+    concurrency:
+      { group: "infra-${{ github.repository }}", cancel-in-progress: false }
     steps:
       - uses: actions/checkout@v5
         with: { path: instance, persist-credentials: false }
       - uses: actions/checkout@v5
-        with: { repository: "${{ inputs.shared_repository }}", ref: "${{ inputs.shared_ref }}", path: shared, persist-credentials: false }
+        with:
+          {
+            repository: "${{ inputs.shared_repository }}",
+            ref: "${{ inputs.shared_ref }}",
+            path: shared,
+            persist-credentials: false,
+          }
 
       - name: Validate VM settings
         id: vars
@@ -52,7 +56,11 @@ jobs:
 
       - name: Init (state backend from the instance repo)
         working-directory: shared/terraform
-        env: { BUCKET: "${{ steps.vars.outputs.bucket }}", PREFIX: "${{ steps.vars.outputs.prefix }}" }
+        env:
+          {
+            BUCKET: "${{ steps.vars.outputs.bucket }}",
+            PREFIX: "${{ steps.vars.outputs.prefix }}",
+          }
         run: |
           set -euo pipefail
           [[ "$BUCKET" =~ ^[a-z0-9][a-z0-9._-]{2,62}$ ]] || { echo "TF_STATE_BUCKET is missing or invalid"; exit 1; }
@@ -64,9 +72,7 @@ jobs:
         working-directory: shared/terraform
         run: |
           set -euo pipefail
-          lock=""; [ "${{ inputs.mode }}" = plan ] && lock="-lock=false"
-          rep=""; [ "${{ inputs.replace_vm }}" = true ] && rep="-replace=module.vm.google_compute_instance.vm"
-          terraform plan -input=false $lock $rep -var-file="$RUNNER_TEMP/vm.tfvars.json" -out="$RUNNER_TEMP/tf.plan"
+          terraform plan -input=false -var-file="$RUNNER_TEMP/vm.tfvars.json" -out="$RUNNER_TEMP/tf.plan"
           terraform show -json "$RUNNER_TEMP/tf.plan" > "$RUNNER_TEMP/plan.json"
           # what would be replaced or destroyed?
           jq -r '.resource_changes[] | select(.change.actions | index("delete")) | "\(.change.actions|join("+")) \(.address)"' "$RUNNER_TEMP/plan.json" | tee "$RUNNER_TEMP/destructive.txt"
@@ -76,6 +82,5 @@ jobs:
           { echo "### Terraform plan"; echo "VM replaced: **$r**"; echo '```'; cat "$RUNNER_TEMP/destructive.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Apply
-        if: inputs.mode == 'apply'
         working-directory: shared/terraform
         run: terraform apply -input=false "$RUNNER_TEMP/tf.plan"

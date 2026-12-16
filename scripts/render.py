@@ -101,8 +101,9 @@ TF_SPEC = {
     "GCP_ZONE": ("zone", r"[a-z]+-[a-z]+[0-9]+-[a-z]", None, "str", "a GCP zone such as europe-west1-b"),
     "GCP_PROJECT": ("project", r"[a-z][a-z0-9-]{4,28}[a-z0-9]", None, "str", "a GCP project id"),
     "VM_MACHINE_TYPE": ("machine_type", r"[a-z0-9][a-z0-9-]{1,38}", "e2-small", "str", "a machine type such as e2-small"),
-    "VM_IMAGE": ("image", r"projects/[a-z0-9-]+/global/images/[a-z0-9][a-z0-9-]*", None, "str",
-                 "a pinned image such as projects/cos-cloud/global/images/cos-117-18613-164-1 (an image family is not accepted)"),
+    "VM_IMAGE": ("image", r"projects/[a-z0-9-]+/global/images/(family/)?[a-z0-9][a-z0-9-]*", None, "str",
+                 "a pinned image such as projects/cos-cloud/global/images/cos-117-18613-164-1, or a family such as "
+                 "projects/cos-cloud/global/images/family/cos-stable (a running VM is replaced only when this value changes)"),
     "VM_BOOT_DISK_GB": ("boot_disk_gb", r"[0-9]{2,4}", "20", "int", "a size in GB"),
     "VM_DATA_DISK_GB": ("data_disk_gb", r"[0-9]{2,4}", "20", "int", "a size in GB"),
     "VM_LOGS_DISK_GB": ("logs_disk_gb", r"[0-9]{2,4}", "10", "int", "a size in GB"),
@@ -892,7 +893,7 @@ def preflight_checks(r):
          "permissions": {
              "iap.tunnelInstances.accessViaIAP": bind_project(deploy_sa, "roles/iap.tunnelResourceAccessor"),
              "compute.projects.get": bind_project(deploy_sa, "roles/compute.viewer") + "   # read-only; skip if another role already gives compute.projects.get"}},
-        {"id": "deploy-vm", "identity": "deploy", "api": "compute", "method": "POST",
+        {"id": "deploy-vm", "identity": "deploy", "api": "compute", "method": "POST", "after_vm": True,
          "path": f"/compute/v1/projects/{project}/zones/{zone}/instances/{vm}/testIamPermissions",
          "title": f"Deploy account can log in to the VM ({vm}, {zone})",
          "on_404": f"VM {vm} does not exist in {project}/{zone} yet: run the infra workflow (apply), or check VM_NAME and GCP_ZONE",

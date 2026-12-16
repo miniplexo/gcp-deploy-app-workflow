@@ -130,8 +130,17 @@ jobs:
           VM: ${{ steps.vm.outputs.vm }}
           ZONE: ${{ steps.vm.outputs.zone }}
         run: |
-          gcloud compute ssh "$VM" --zone "$ZONE" --tunnel-through-iap --quiet \
-            --command "sudo bash -s" < "$RUNNER_TEMP/remote.sh"
+          # A VM created minutes ago may still be booting, or its login permission may still be propagating:
+          # exit status 255 means ssh could not connect, so wait and try again (any other status is the real result).
+          rc=0
+          for i in $(seq 1 15); do
+            rc=0
+            gcloud compute ssh "$VM" --zone "$ZONE" --tunnel-through-iap --quiet \
+              --command "sudo bash -s" < "$RUNNER_TEMP/remote.sh" || rc=$?
+            [ "$rc" = 255 ] || break
+            echo "VM not reachable yet (attempt $i of 15), waiting 20 s"; sleep 20
+          done
+          exit "$rc"
 
       - name: Record what was deployed (no values)
         if: success()

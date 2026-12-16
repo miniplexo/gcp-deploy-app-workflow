@@ -23,6 +23,12 @@ resource "google_compute_disk" "logs" {
 # The VM runs WITHOUT a service account unless you give one (var.service_account, created and granted by you),
 # so this configuration never needs rights to create accounts or change project IAM.
 
+# The configured image string (a pinned image or a family). The VM is replaced only when THIS string changes;
+# Google publishing a newer image inside a family never replaces a running VM (Container-Optimized OS updates itself).
+resource "terraform_data" "image" {
+  input = var.image
+}
+
 resource "google_compute_instance" "vm" {
   name                      = var.vm_name
   machine_type              = var.machine_type
@@ -32,7 +38,7 @@ resource "google_compute_instance" "vm" {
 
   boot_disk {
     initialize_params {
-      image = var.image # pinned image: the OS only changes when the instance repo says so
+      image = var.image # a pinned image, or a family such as projects/cos-cloud/global/images/family/cos-stable
       size  = var.boot_disk_gb
     }
   }
@@ -86,6 +92,8 @@ resource "google_compute_instance" "vm" {
   lifecycle {
     # Protect the disks' data: never create the replacement VM before the old one released them.
     create_before_destroy = false
+    ignore_changes        = [boot_disk[0].initialize_params[0].image]
+    replace_triggered_by  = [terraform_data.image]
   }
 }
 

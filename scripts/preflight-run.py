@@ -49,6 +49,8 @@ def main():
     ap.add_argument("--checks", required=True)
     ap.add_argument("--identity", required=True, choices=["deploy", "infra"])
     ap.add_argument("--token-env", default="GCP_TOKEN")
+    ap.add_argument("--before-vm", action="store_true",
+                    help="a VM stage follows: skip the checks that need the VM to exist already")
     args = ap.parse_args()
     token = os.environ.get(args.token_env, "")
     if not token:
@@ -56,6 +58,11 @@ def main():
         return 2
     with open(args.checks, encoding="utf-8") as fh:
         checks = [c for c in json.load(fh)["checks"] if c["identity"] == args.identity]
+    if args.before_vm:
+        skipped = [c for c in checks if c.get("after_vm")]
+        checks = [c for c in checks if not c.get("after_vm")]
+        for c in skipped:
+            print(f"- ⏭️ {c['title']}: checked by the deploy itself, after the VM stage has created the VM")
     failed = 0
     fixes = []
     print(f"### Access of the {args.identity} account")
