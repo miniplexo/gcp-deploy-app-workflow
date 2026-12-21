@@ -9,6 +9,8 @@ RENDER=(python3 -I "$SHARED/scripts/render.py")
 APPLY="$SHARED/scripts/apply-config.sh"
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
 export PYTHONDONTWRITEBYTECODE=1 HOME="$T/home"; mkdir -p "$HOME"
+# keep git entirely inside the test home, even if the caller set GIT_CONFIG_GLOBAL or similar
+export GIT_CONFIG_GLOBAL="$HOME/.gitconfig" GIT_CONFIG_SYSTEM=/dev/null; unset GIT_CONFIG_COUNT
 export ALL_SECRETS; ALL_SECRETS="$(cat "$HERE/secrets.json")"
 pass=0 failn=0
 ok()   { pass=$((pass + 1)); }
@@ -149,7 +151,7 @@ refuse "bad app name"  bash "$APPLY" "$T/vw.bundle" --apps-root "$ROOT" --app 'B
 refuse "bad owner"     bash "$APPLY" "$T/vw.bundle" --apps-root "$ROOT" --app vaultwarden --owner 'x y'
 refuse "bad apps root" bash "$APPLY" "$T/vw.bundle" --apps-root "/a/../b" --app vaultwarden --owner org/a
 check "no injected file" test ! -e "$T/PWNED"
-check "nothing outside apps root" test "$(tree "$T/home" | tr -d ' ')" = "./.gitconfig"
+check "nothing outside apps root" test "$(tree "$T/home" | tr -d " ")" = "./.gitconfig"
 
 # ---------------- render.py --tfvars ----------------
 V="$T/vm"; cp -r "$FIX" "$V"

@@ -1,0 +1,2 @@
+# Which shared profile provides this app's files (shared repo: profiles/<name>/)
+profile: vaultwarden-cloudflare-stack

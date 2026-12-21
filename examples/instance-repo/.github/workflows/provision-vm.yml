@@ -1,0 +1,16 @@
+# Replace my-org/deploy and v1 with your shared repo and a tag or commit SHA (the SAME ref in `uses:` and `shared_ref`,
+# in every workflow file of this folder). Bump it through a reviewed pull request (e.g. Renovate).
+name: 3 Provision VM
+# Terraform: creates the VM if it is missing, applies changed VM settings (disk size, machine type, image), otherwise does nothing.
+# The plan is printed to the run summary first. Disks are never deleted.
+on:
+  workflow_dispatch:
+  workflow_call:
+
+permissions: { contents: read }
+
+jobs:
+  vm:
+    uses: my-org/deploy/.github/workflows/infra.yml@v1
+    with: { shared_repository: my-org/deploy, shared_ref: v1 }
+    permissions: { contents: read, id-token: write }

@@ -1,0 +1,16 @@
+# Replace my-org/deploy and v1 with your shared repo and a tag or commit SHA (the SAME ref in `uses:` and `shared_ref`,
+# in every workflow file of this folder). Bump it through a reviewed pull request (e.g. Renovate).
+name: 1 Setup
+# Prints the Google Cloud commands (one script, with your real values) and the complete gcp.env in the run summary.
+# Needs no Google access and never fails because of missing access. Also called by "Provision Everything" when access is not ready.
+on:
+  workflow_dispatch:
+  workflow_call:
+
+permissions: { contents: read }
+
+jobs:
+  setup:
+    uses: my-org/deploy/.github/workflows/setup.yml@v1
+    with: { shared_repository: my-org/deploy, shared_ref: v1 }   # add `with_infra: false` if you manage the VM yourself
+    permissions: { contents: read }

@@ -1,0 +1,128 @@
+# Instance repo reference
+
+An instance repo is a private GitHub repository that says **what to deploy and with which values**. It holds no scripts.
+The shared repo (this one) provides the workflows, profiles and Terraform. A ready-to-copy template is in
+`examples/instance-repo/`. This document is the specification of what an instance repo contains; it describes the
+version of the shared repo you pin, so link to it at your pinned tag.
+
+## Layout
+
+```
+gcp.env                          Google settings (project, zone, access, state, optional VM service account)
+common.env                       VM definition and values shared by all apps
+apps/<app>/app.yaml              optional: profile: <profile name>
+apps/<app>/app.env               values of that app only
+apps/<app>/files/...             optional: the app's own files, or replacements of profile files
+.github/workflows/provision-everything.yml   the default pipeline
+.github/workflows/setup.yml                  1 Setup
+.github/workflows/check-access.yml           2 Check access
+.github/workflows/provision-vm.yml           3 Provision VM
+.github/workflows/deploy-apps.yml            4 Deploy Apps
+```
+
+The app name is the folder name under `apps/`: lowercase letters, digits and hyphens, starting with a letter, up to 41
+characters. Renaming the folder makes a new app (new `data/` and `logs/` folders; the old ones stay).
+
+## The files
+
+### `gcp.env` (Google settings, the only file that may hold them)
+One `KEY=value` per line. Set only `GCP_PROJECT` and `GCP_ZONE` to start; **1 Setup** prints the complete file with every
+other value derived by convention. A value you set is always kept as written, so you can customize any of them.
+
+| Key | Meaning |
+|---|---|
+| `GCP_PROJECT`, `GCP_ZONE` | where the VM lives |
+| `GCP_WIF_PROVIDER`, `GCP_SERVICE_ACCOUNT` | the deploy identity: Workload Identity provider and service account used for IAP SSH |
+| `GCP_INFRA_WIF_PROVIDER`, `GCP_INFRA_SERVICE_ACCOUNT` | the identity that creates the VM (Terraform); separate from the deploy one |
+| `TF_STATE_BUCKET`, `TF_STATE_PREFIX` | Terraform state in Google Cloud Storage; the bucket may be in another project and is never created by the setup if you named it |
+| `VM_SERVICE_ACCOUNT` | optional service account the VM runs as; leave unset for a VM with no Google credentials |
+
+These keys are refused in `common.env`, `app.env` and any other file.
+
+### `common.env` (values shared by all apps)
+| Key | Meaning |
+|---|---|
+| `VM_NAME` | 3-24 characters; account and disk names are derived from it |
+| `APPS_ROOT`, `DATA_ROOT`, `LOGS_ROOT` | folders relative to the data / logs disks; defaults `apps`, `data`, `logs` |
+| `DATA_MOUNT`, `LOGS_MOUNT` | absolute mount points; only for a VM you did not create with these tools (defaults `/mnt/disks/<VM_NAME>-data` and `-logs`) |
+| `VM_IMAGE` | pinned image or family; the VM is replaced only when this value changes |
+| `VM_MACHINE_TYPE`, `VM_BOOT_DISK_GB`, `VM_DATA_DISK_GB`, `VM_LOGS_DISK_GB`, `VM_NETWORK`, `VM_SUBNETWORK` | VM size and network |
+| `VM_TIMEZONE`, `VM_INTERACTIVE_USER`, `VM_ADMIN_MEMBERS`, `VM_DELETION_PROTECTION` | host settings and who may log in |
+| `dockremapUIDRangeStart`, `dockremapGIDRangeStart` | user-namespace ids; must match the VM |
+| anything else | values the apps' files use as `${NAME}` |
+
+### Value syntax (all `.env` files)
+```
+KEY=value                 plain value
+KEY=                      intentionally blank
+KEY=__FILL_ME__           not filled in yet: the build FAILS if anything uses it
+KEY=${secrets.NAME}       from the GitHub secret NAME (case-insensitive)
+KEY=https://${A}/${B}     may reference other keys (any order, no cycles)
+```
+One `KEY=VALUE` per line, no quotes, no trailing comments. Precedence, lowest to highest:
+profile `defaults.env` < `gcp.env` < `common.env` < `apps/<app>/app.env`.
+
+### `apps/<app>/`
+- `app.yaml`: `profile: <name>` selects `profiles/<name>/` of the shared repo. Without it the app has only its own files.
+- `files/`: files at the same relative path as a profile file replace it. A compose file, if the app has no profile, goes here
+  (`compose.yaml`). Compose files are copied verbatim; every value they need must be a key in the app's `.env`.
+- Output path: a file's path under `files/` is its path under `APPS_ROOT/<app>/` on the VM.
+
+## Provided variables
+
+Every app's `.env` gets `AUTOVAR_APP_NAME`, `AUTOVAR_DATA_ROOT`, `AUTOVAR_DATA_DIR`, `AUTOVAR_LOGS_ROOT`, `AUTOVAR_LOGS_DIR`.
+Use them in the compose file for volumes, for example `${AUTOVAR_DATA_DIR}/db:/data`. `data/<app>/` and `logs/<app>/` are
+created empty if missing and never written or cleaned by the deploy. Setting any `AUTOVAR_` name yourself is refused.
+
+## Secrets
+
+Secrets are the GitHub secrets of the instance repository (or its Environment), referenced as `${secrets.NAME}`.
+They reach the shared workflows in one of two ways, merged by the shared workflow:
+- organization or enterprise: `secrets: inherit` in the caller job;
+- personal account: `secrets: inherit` passes nothing to another repository, so the callers send
+  `ADDITIONAL_SECRETS_JSON: ${{ toJSON(secrets) }}` (repository-level secrets only).
+
+GitHub allows either `secrets: inherit` or an explicit `secrets:` block in one caller job, not both. The deploy summary
+lists the received secret names (never values). All apps of one instance repo can reference all of its secrets; keep
+sensitive apps in their own repository.
+
+## Workflows
+
+| Workflow | What it does | Trigger |
+|---|---|---|
+| **Provision Everything** | runs 2, then 3, then 4; if the access check fails it runs 1 and stops | push to `main`, manual (`app`, `adopt`) |
+| **1 Setup** | prints the Google setup script and the complete `gcp.env`; needs no Google access | manual |
+| **2 Check access** | read-only check of each Google account's permissions, with fix commands | manual (`vm_stage`) |
+| **3 Provision VM** | Terraform creates or updates the VM; the plan is printed first | manual |
+| **4 Deploy Apps** | deploys all apps or the one named (`app`), `adopt` takes over an existing folder with no `.owner` file | manual |
+
+Each caller file pins the shared repo twice: in `uses: <owner>/<shared>/.github/workflows/<name>.yml@<tag>` and
+`shared_ref: <tag>`. Use the same tag in all five files and bump it through a reviewed pull request. To manage the VM yourself,
+delete the `vm` job from `provision-everything.yml`, pass `vm_stage: false` to `access`, and `with_infra: false` to `setup`.
+
+## First run, step by step
+
+1. Create the instance repo from `examples/instance-repo/`; replace `my-org/deploy` and the tag in all five workflow files.
+2. Put `GCP_PROJECT` and `GCP_ZONE` in `gcp.env`; fill `VM_NAME` and the `VM_*` values in `common.env`; add the apps and their secrets.
+3. Run **Provision Everything**. On a fresh project it fails at the access check; the run summary shows one script.
+4. In Google Cloud Shell save the script as `setup-gcp.sh` and run `bash setup-gcp.sh` (safe to run again). It writes and prints the complete
+   `gcp.env`; replace the file in the repository and commit. If the project does not exist, the script has commented commands to create it.
+5. Run **Provision Everything** again: access check, VM, then the apps. The run is green only when the deployments succeeded.
+
+For checks of a single step, run **2 Check access** (add `vm_stage` before the VM exists) or **1 Setup** at any time.
+
+## Minimal example
+
+`apps/whoami/files/compose.yaml`
+```yaml
+services:
+  whoami:
+    image: traefik/whoami:v1.10
+    restart: unless-stopped
+    volumes:
+      - ${AUTOVAR_LOGS_DIR}:/logs
+```
+An app with no profile and no `app.yaml` needs only this file; the deploy writes the `.env` with the `AUTOVAR_` values.
+
+An app with a profile: `apps/vaultwarden/app.yaml` containing `profile: vaultwarden-cloudflare-stack`, and `apps/vaultwarden/app.env`
+with `DOMAIN=...` and any other values the profile's files use; secrets come from `${secrets.NAME}` in `common.env` or `app.env`.

@@ -12,8 +12,13 @@ profiles/<name>/           shared sources for a kind of app: files/, defaults.en
                            infra.yml (create the VM), setup.yml (print the Google Cloud setup commands),
                            preflight.yml (check that the Google access works and say what is missing)
 terraform/                 the VM layer used by infra.yml (root + modules/vm, GCS state backend)
+examples/instance-repo/    the template of an instance repo (five caller workflows, gcp.env, common.env, an example app)
 tests/run.sh               self-test with a fake instance (tests/fixture); run it before releasing a new version
+docs/                      INSTANCE-REPO.md (what an instance repo contains), DESIGN.md (decisions and why), STATUS.md (done, unverified, open)
+AGENTS.md                  instructions for coding agents and new maintainers (CLAUDE.md imports it)
 ```
+
+New here? Read `docs/INSTANCE-REPO.md` to set up an instance repo. Working on this repo? Read `AGENTS.md`, `docs/DESIGN.md` and `docs/STATUS.md`.
 
 ## Workflows of an instance repo
 
@@ -68,7 +73,7 @@ common.env                    VM_NAME, APPS_ROOT (optional) and values shared by
 apps/<app>/app.yaml           optional: "profile: <name>"
 apps/<app>/app.env            values of that app
 apps/<app>/files/...          optional: extra files, or replacements of profile files
-.github/workflows/*.yml          the callers: provision-everything, setup, check-access, provision-vm, deploy-apps (see instance-repo/)
+.github/workflows/*.yml          the callers: provision-everything, setup, check-access, provision-vm, deploy-apps (see examples/instance-repo/)
 ```
 The Google settings (`GCP_PROJECT`, `GCP_ZONE`, the Workload Identity provider, service accounts, state bucket) are not secrets and live in `gcp.env`, the only file that may hold them. See *Setting up a Google project* below.
 Secrets: whatever the apps reference as `${secrets.NAME}`, stored as GitHub secrets of the instance repo.

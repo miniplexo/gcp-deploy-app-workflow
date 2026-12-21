@@ -1,0 +1,19 @@
+# Replace my-org/deploy and v1 with your shared repo and a tag or commit SHA (the SAME ref in `uses:` and `shared_ref`,
+# in every workflow file of this folder). Bump it through a reviewed pull request (e.g. Renovate).
+name: 2 Check access
+# Read-only: signs in as each Google account and asks Google which permissions it has. Lists what is missing, with the fix commands.
+on:
+  workflow_dispatch:
+    inputs:
+      vm_stage: { description: "The VM is created by a later step: require the infra settings and skip the check that needs the VM", type: boolean, default: false }
+  workflow_call:
+    inputs:
+      vm_stage: { type: boolean, default: false }
+
+permissions: { contents: read }
+
+jobs:
+  access:
+    uses: my-org/deploy/.github/workflows/preflight.yml@v1
+    with: { shared_repository: my-org/deploy, shared_ref: v1, vm_stage: "${{ inputs.vm_stage }}" }
+    permissions: { contents: read, id-token: write }

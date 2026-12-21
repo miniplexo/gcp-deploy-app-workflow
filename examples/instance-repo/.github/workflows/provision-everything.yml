@@ -1,0 +1,56 @@
+# Replace my-org/deploy and v1 with your shared repo and a tag or commit SHA (the SAME ref in `uses:` and `shared_ref`,
+# in every workflow file of this folder). Bump it through a reviewed pull request (e.g. Renovate).
+name: Provision Everything
+# The default pipeline, in this order (each step is also a workflow you can run alone):
+#   2 Check access   if the Google access is not ready the run FAILS and "1 Setup" prints the commands
+#   3 Provision VM   Terraform: create the VM if missing, apply changed VM settings, otherwise nothing
+#   4 Deploy Apps    every app, one after the other. The run is green only when the deploys succeeded.
+# To manage the VM yourself: delete the `vm` job, pass `vm_stage: false` to `access`, and see the note in setup.yml.
+on:
+  pull_request:
+  push: { branches: [main] }
+  workflow_dispatch:
+    inputs:
+      app:   { description: "App to deploy (empty = all apps)", required: false, type: string }
+      adopt: { description: "Take over an existing app folder that has no .owner file", type: boolean, default: false }
+
+permissions: { contents: read }
+
+jobs:
+  validate:
+    if: github.event_name == 'pull_request'
+    uses: my-org/deploy/.github/workflows/validate.yml@v1
+    with: { shared_repository: my-org/deploy, shared_ref: v1 }
+
+  access:
+    if: github.event_name != 'pull_request'
+    uses: ./.github/workflows/check-access.yml
+    with: { vm_stage: true }
+    permissions: { contents: read, id-token: write }
+
+  setup:
+    needs: access
+    if: ${{ always() && needs.access.result == 'failure' }}
+    uses: ./.github/workflows/setup.yml
+    permissions: { contents: read }
+
+  vm:
+    needs: access
+    uses: ./.github/workflows/provision-vm.yml
+    permissions: { contents: read, id-token: write }
+
+  deploy:
+    needs: [access, vm]
+    # after a successful access check and VM step (a skipped vm job, if you removed it, is fine)
+    if: ${{ !cancelled() && needs.access.result == 'success' && (needs.vm.result == 'success' || needs.vm.result == 'skipped') }}
+    uses: ./.github/workflows/deploy-apps.yml
+    with:
+      app: ${{ inputs.app }}
+      adopt: ${{ inputs.adopt || false }}
+    # Secrets reach the shared workflow in one of two ways, and it merges both:
+    #  - organization / enterprise: use `secrets: inherit` instead of the `secrets:` block below
+    #  - personal account: `secrets: inherit` passes nothing to another repo, so send them as JSON (repository-level secrets only)
+    # (GitHub allows either `secrets: inherit` or an explicit `secrets:` block in one job, not both.)
+    secrets:
+      ADDITIONAL_SECRETS_JSON: ${{ toJSON(secrets) }}
+    permissions: { contents: read, id-token: write }
