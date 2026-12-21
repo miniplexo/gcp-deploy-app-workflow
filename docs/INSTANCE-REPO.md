@@ -98,7 +98,7 @@ sensitive apps in their own repository.
 
 Each caller file pins the shared repo twice: in `uses: <owner>/<shared>/.github/workflows/<name>.yml@<tag>` and
 `shared_ref: <tag>`. Use the same tag in all five files and bump it through a reviewed pull request. To manage the VM yourself,
-delete the `vm` job from `provision-everything.yml`, pass `vm_stage: false` to `access`, and `with_infra: false` to `setup`.
+delete the `vm` job from `provision-everything.yml`, pass `vm_stage: false` to `access`, and in your `setup.yml` add `with_infra: false` to the call of the shared setup workflow (the pipeline's `setup` job has no such input).
 
 ## First run, step by step
 

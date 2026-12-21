@@ -5,7 +5,7 @@ name: Provision Everything
 #   2 Check access   if the Google access is not ready the run FAILS and "1 Setup" prints the commands
 #   3 Provision VM   Terraform: create the VM if missing, apply changed VM settings, otherwise nothing
 #   4 Deploy Apps    every app, one after the other. The run is green only when the deploys succeeded.
-# To manage the VM yourself: delete the `vm` job, pass `vm_stage: false` to `access`, and see the note in setup.yml.
+# To manage the VM yourself: delete the `vm` job, pass `vm_stage: false` to `access`, and add `with_infra: false` in setup.yml.
 on:
   pull_request:
   push: { branches: [main] }

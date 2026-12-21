@@ -34,7 +34,7 @@ The instance repo has five small workflow files. Each step is a workflow you can
 
 On a fresh project the first **Provision Everything** run is meant to fail at the access check: run the script it printed in
 Cloud Shell, commit the `gcp.env` it prints, run again. The run is green only when the deploys succeeded.
-To manage the VM yourself, delete the `vm` job from `provision-everything.yml`, pass `vm_stage: false` to `access` and `with_infra: false` to the shared setup workflow.
+To manage the VM yourself, delete the `vm` job from `provision-everything.yml`, pass `vm_stage: false` to `access` and, in the instance's `setup.yml`, `with_infra: false` to the shared setup workflow (the pipeline's `setup` job itself has no such input).
 Every file pins the shared repo's tag, so a bump touches all five (let Renovate do it).
 
 ## What the deploy does
