@@ -5,32 +5,37 @@ name: preflight
 on:
   workflow_call:
     inputs:
-      shared_repository: { type: string, required: true }
-      shared_ref: { type: string, required: true }
+      shared_repository:
+        type: string
+        required: true
+      shared_ref:
+        type: string
+        required: true
       vm_stage:
-        {
-          type: boolean,
-          default: false,
-          description: "a VM stage follows: require the infra settings and skip the checks that need the VM to exist",
-        }
+        type: boolean
+        default: false
+        description: "a VM stage follows: require the infra settings and skip the checks that need the VM to exist"
 
-permissions: { contents: read }
+permissions:
+  contents: read
 
 jobs:
   preflight:
     runs-on: ubuntu-latest
-    permissions: { contents: read, id-token: write }
+    permissions:
+      contents: read
+      id-token: write
     steps:
       - uses: actions/checkout@v5
-        with: { path: instance, persist-credentials: false }
+        with:
+          path: instance
+          persist-credentials: false
       - uses: actions/checkout@v5
         with:
-          {
-            repository: "${{ inputs.shared_repository }}",
-            ref: "${{ inputs.shared_ref }}",
-            path: shared,
-            persist-credentials: false,
-          }
+          repository: "${{ inputs.shared_repository }}"
+          ref: "${{ inputs.shared_ref }}"
+          path: shared
+          persist-credentials: false
 
       - name: Read gcp.env (no Google access needed)
         id: s
@@ -64,10 +69,8 @@ jobs:
       - name: Deploy account cannot sign in
         if: steps.auth_deploy.outcome == 'failure' || steps.tok_deploy.outcome == 'failure'
         env:
-          {
-            WIF: "${{ steps.s.outputs.deploy_wif }}",
-            SA: "${{ steps.s.outputs.deploy_sa }}",
-          }
+          WIF: "${{ steps.s.outputs.deploy_wif }}"
+          SA: "${{ steps.s.outputs.deploy_sa }}"
         run: |
           IFS=/ read -r _ num _ _ _ pool _ <<<"$WIF"
           {
@@ -105,10 +108,8 @@ jobs:
       - name: Infra account cannot sign in
         if: steps.auth_infra.outcome == 'failure' || steps.tok_infra.outcome == 'failure'
         env:
-          {
-            WIF: "${{ steps.s.outputs.infra_wif }}",
-            SA: "${{ steps.s.outputs.infra_sa }}",
-          }
+          WIF: "${{ steps.s.outputs.infra_wif }}"
+          SA: "${{ steps.s.outputs.infra_sa }}"
         run: |
           IFS=/ read -r _ num _ _ _ pool _ <<<"$WIF"
           {

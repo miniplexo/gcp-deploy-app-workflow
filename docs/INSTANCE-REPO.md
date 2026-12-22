@@ -14,10 +14,10 @@ apps/<app>/app.yaml              optional: profile: <profile name>
 apps/<app>/app.env               values of that app only
 apps/<app>/files/...             optional: the app's own files, or replacements of profile files
 .github/workflows/provision-everything.yml   the default pipeline
-.github/workflows/setup.yml                  1 Setup
-.github/workflows/check-access.yml           2 Check access
-.github/workflows/provision-vm.yml           3 Provision VM
-.github/workflows/deploy-apps.yml            4 Deploy Apps
+.github/workflows/setup.yml                  1. Print Setup Instructions
+.github/workflows/check-access.yml           2. Check Access
+.github/workflows/provision-vm.yml           3. Provision VM
+.github/workflows/deploy-apps.yml            4. Deploy Apps
 ```
 
 The app name is the folder name under `apps/`: lowercase letters, digits and hyphens, starting with a letter, up to 41
@@ -26,7 +26,7 @@ characters. Renaming the folder makes a new app (new `data/` and `logs/` folders
 ## The files
 
 ### `gcp.env` (Google settings, the only file that may hold them)
-One `KEY=value` per line. Set only `GCP_PROJECT` and `GCP_ZONE` to start; **1 Setup** prints the complete file with every
+One `KEY=value` per line. Set only `GCP_PROJECT` and `GCP_ZONE` to start; **1. Print Setup Instructions** prints the complete file with every
 other value derived by convention. A value you set is always kept as written, so you can customize any of them.
 
 | Key | Meaning |
@@ -91,10 +91,10 @@ sensitive apps in their own repository.
 | Workflow | What it does | Trigger |
 |---|---|---|
 | **Provision Everything** | runs 2, then 3, then 4; if the access check fails it runs 1 and stops | push to `main`, manual (`app`, `adopt`) |
-| **1 Setup** | prints the Google setup script and the complete `gcp.env`; needs no Google access | manual |
-| **2 Check access** | read-only check of each Google account's permissions, with fix commands | manual (`vm_stage`) |
-| **3 Provision VM** | Terraform creates or updates the VM; the plan is printed first | manual |
-| **4 Deploy Apps** | deploys all apps or the one named (`app`), `adopt` takes over an existing folder with no `.owner` file | manual |
+| **1. Print Setup Instructions** | prints the Google setup script and the complete `gcp.env`; needs no Google access | manual |
+| **2. Check Access** | read-only check of each Google account's permissions, with fix commands | manual (`vm_stage`) |
+| **3. Provision VM** | Terraform creates or updates the VM; the plan is printed first | manual |
+| **4. Deploy Apps** | deploys all apps or the one named (`app`), `adopt` takes over an existing folder with no `.owner` file | manual |
 
 Each caller file pins the shared repo twice: in `uses: <owner>/<shared>/.github/workflows/<name>.yml@<tag>` and
 `shared_ref: <tag>`. Use the same tag in all five files and bump it through a reviewed pull request. To manage the VM yourself,
@@ -109,7 +109,7 @@ delete the `vm` job from `provision-everything.yml`, pass `vm_stage: false` to `
    `gcp.env`; replace the file in the repository and commit. If the project does not exist, the script has commented commands to create it.
 5. Run **Provision Everything** again: access check, VM, then the apps. The run is green only when the deployments succeeded.
 
-For checks of a single step, run **2 Check access** (add `vm_stage` before the VM exists) or **1 Setup** at any time.
+For checks of a single step, run **2. Check Access** (add `vm_stage` before the VM exists) or **1. Print Setup Instructions** at any time.
 
 ## Minimal example
 

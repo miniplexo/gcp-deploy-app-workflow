@@ -49,7 +49,7 @@ Where the project stands. Update it in the same change as the work. Last updated
 
 ## Suggested next steps
 
-1. On a scratch Google project: run **1 Setup**, run the printed script, commit `gcp.env`, run **2 Check access**,
+1. On a scratch Google project: run **1. Print Setup Instructions**, run the printed script, commit `gcp.env`, run **2. Check Access**,
    then **Provision Everything**. Record what fails in this file and fix it with tests where possible.
 2. Add `terraform validate` and a `terraform plan` against the scratch project before tagging a release.
 3. Add the vault profile's compose file (needs the owner's file), then run a full deploy of that app.

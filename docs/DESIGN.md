@@ -58,8 +58,8 @@ backends could be added), managing DNS or Cloudflare itself.
     then verified by a preflight (read-only, `testIamPermissions`), which needs at least working sign-in to say anything.
 
 6. **One pipeline plus individually runnable workflows.** The instance repo has five small workflow files:
-   **Provision Everything** (default, runs the others in order), **1 Setup**, **2 Check access**, **3 Provision VM**,
-   **4 Deploy Apps**. Each step can also be run alone; "Deploy Apps" is the quick redeploy. The default fails if access is
+   **Provision Everything** (default, runs the others in order), **1. Print Setup Instructions**, **2. Check Access**, **3. Provision VM**,
+   **4. Deploy Apps**. Each step can also be run alone; "Deploy Apps" is the quick redeploy. The default fails if access is
    not ready and prints the setup commands; it is green only when the app deployments succeed.
    *Why:* checkboxes with no clear order were confusing. Local reusable workflows (a file with both `workflow_dispatch`
    and `workflow_call`) give separate buttons and one default. *Cost:* the shared tag is pinned in each of five files.

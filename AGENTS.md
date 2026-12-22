@@ -31,6 +31,9 @@ docs/                      DESIGN.md, STATUS.md, INSTANCE-REPO.md
   (failure cases too: a guard that is never tested is not a guard).
 - `python3 -I scripts/render.py --instance tests/fixture/instance --all --dry-run` renders every fixture app without secrets.
 - Workflow files must parse: `python3 -c "import yaml,glob;[yaml.safe_load(open(f)) for f in glob.glob('.github/workflows/*.yml')+glob.glob('examples/instance-repo/.github/workflows/*.yml')]"`.
+- YAML style: workflow files are formatted with Prettier (the owner's editor uses the defaults; `.prettierrc` is in the repo). Write block-style
+  mappings, not one-line `{ a: b }` ones. Check with `npx prettier@3.10.3 --check '.github/workflows/*.yml' 'examples/instance-repo/.github/workflows/*.yml'`
+  (`tests/run.sh` does this when `npx` works), fix with `--write`. Prettier does not touch the shell inside `run: |` blocks.
 - Terraform is normally not installed where agents run and registries may be blocked, so the HCL cannot be validated
   locally. Say so; do not claim it works.
 

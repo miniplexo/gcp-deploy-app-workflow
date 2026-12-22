@@ -1,29 +1,44 @@
 # Replace my-org/deploy and v1 with your shared repo and a tag or commit SHA (the SAME ref in `uses:` and `shared_ref`,
 # in every workflow file of this folder). Bump it through a reviewed pull request (e.g. Renovate).
-name: 4 Deploy Apps
+name: "4. Deploy Apps"
 # Deploys the apps one after the other (all of them, or the one you name). No access check and no VM step: use it for quick redeploys.
 on:
   workflow_dispatch:
     inputs:
-      app:   { description: "App to deploy (empty = all apps)", required: false, type: string }
-      adopt: { description: "Take over an existing app folder that has no .owner file", type: boolean, default: false }
+      app:
+        description: "App to deploy (empty = all apps)"
+        required: false
+        type: string
+      adopt:
+        description: "Take over an existing app folder that has no .owner file"
+        type: boolean
+        default: false
   workflow_call:
     inputs:
-      app:   { required: false, type: string }
-      adopt: { required: false, type: boolean, default: false }
+      app:
+        required: false
+        type: string
+      adopt:
+        required: false
+        type: boolean
+        default: false
     secrets:
-      ADDITIONAL_SECRETS_JSON: { required: false }
+      ADDITIONAL_SECRETS_JSON:
+        required: false
 
-permissions: { contents: read }
+permissions:
+  contents: read
 
 jobs:
   list:
     runs-on: ubuntu-latest
-    outputs: { apps: "${{ steps.l.outputs.apps }}" }
+    outputs:
+      apps: "${{ steps.l.outputs.apps }}"
     steps:
       - uses: actions/checkout@v5
       - id: l
-        env: { ONE: "${{ inputs.app }}" }
+        env:
+          ONE: "${{ inputs.app }}"
         run: |
           if [ -n "$ONE" ]; then apps="$(jq -cn --arg a "$ONE" '[$a]')"; else apps="$(ls -1 apps | jq -R . | jq -sc .)"; fi
           echo "apps=$apps" >> "$GITHUB_OUTPUT"
@@ -32,8 +47,9 @@ jobs:
     needs: list
     strategy:
       fail-fast: false
-      max-parallel: 1                       # one app after the other; they may share a VM
-      matrix: { app: "${{ fromJSON(needs.list.outputs.apps) }}" }
+      max-parallel: 1 # one app after the other; they may share a VM
+      matrix:
+        app: "${{ fromJSON(needs.list.outputs.apps) }}"
     uses: my-org/deploy/.github/workflows/deploy.yml@v1
     with:
       app: ${{ matrix.app }}
@@ -44,4 +60,6 @@ jobs:
     # The shared workflow merges these with anything inherited. (Organizations can use `secrets: inherit` here instead.)
     secrets:
       ADDITIONAL_SECRETS_JSON: ${{ secrets.ADDITIONAL_SECRETS_JSON || toJSON(secrets) }}
-    permissions: { contents: read, id-token: write }
+    permissions:
+      contents: read
+      id-token: write

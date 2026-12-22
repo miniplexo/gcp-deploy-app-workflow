@@ -10,30 +10,40 @@ name: infra
 on:
   workflow_call:
     inputs:
-      shared_repository: { type: string, required: true }
-      shared_ref: { type: string, required: true }
-      environment: { type: string, default: infra }
+      shared_repository:
+        type: string
+        required: true
+      shared_ref:
+        type: string
+        required: true
+      environment:
+        type: string
+        default: infra
 
-permissions: { contents: read }
+permissions:
+  contents: read
 
 jobs:
   infra:
     runs-on: ubuntu-latest
     environment: ${{ inputs.environment }}
-    permissions: { contents: read, id-token: write }
+    permissions:
+      contents: read
+      id-token: write
     concurrency:
-      { group: "infra-${{ github.repository }}", cancel-in-progress: false }
+      group: "infra-${{ github.repository }}"
+      cancel-in-progress: false
     steps:
       - uses: actions/checkout@v5
-        with: { path: instance, persist-credentials: false }
+        with:
+          path: instance
+          persist-credentials: false
       - uses: actions/checkout@v5
         with:
-          {
-            repository: "${{ inputs.shared_repository }}",
-            ref: "${{ inputs.shared_ref }}",
-            path: shared,
-            persist-credentials: false,
-          }
+          repository: "${{ inputs.shared_repository }}"
+          ref: "${{ inputs.shared_ref }}"
+          path: shared
+          persist-credentials: false
 
       - name: Validate VM settings
         id: vars
@@ -52,15 +62,15 @@ jobs:
           workload_identity_provider: ${{ steps.vars.outputs.wif }}
           service_account: ${{ steps.vars.outputs.sa }}
       - uses: hashicorp/setup-terraform@v3
-        with: { terraform_version: "1.9.8", terraform_wrapper: false }
+        with:
+          terraform_version: "1.9.8"
+          terraform_wrapper: false
 
       - name: Init (state backend from the instance repo)
         working-directory: shared/terraform
         env:
-          {
-            BUCKET: "${{ steps.vars.outputs.bucket }}",
-            PREFIX: "${{ steps.vars.outputs.prefix }}",
-          }
+          BUCKET: "${{ steps.vars.outputs.bucket }}"
+          PREFIX: "${{ steps.vars.outputs.prefix }}"
         run: |
           set -euo pipefail
           [[ "$BUCKET" =~ ^[a-z0-9][a-z0-9._-]{2,62}$ ]] || { echo "TF_STATE_BUCKET is missing or invalid"; exit 1; }

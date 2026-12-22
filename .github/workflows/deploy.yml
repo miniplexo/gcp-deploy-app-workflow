@@ -4,16 +4,34 @@ name: deploy-app
 on:
   workflow_call:
     inputs:
-      app: { required: true, type: string } # folder name under apps/
-      shared_repository: { required: true, type: string } # e.g. my-org/deploy
-      shared_ref: { required: true, type: string } # same tag or commit as in the caller's `uses:` line
-      environment: { required: false, type: string, default: production } # GitHub Environment holding secrets and variables
-      adopt: { required: false, type: boolean, default: false } # take over an existing folder that has no .owner file
+      # folder name under apps/
+      app:
+        required: true
+        type: string
+      # e.g. my-org/deploy
+      shared_repository:
+        required: true
+        type: string
+      # same tag or commit as in the caller's `uses:` line
+      shared_ref:
+        required: true
+        type: string
+      # GitHub Environment holding secrets and variables
+      environment:
+        required: false
+        type: string
+        default: production
+      # take over an existing folder that has no .owner file
+      adopt:
+        required: false
+        type: boolean
+        default: false
     secrets:
       # Secrets are always merged from two sources: those the caller passed with `secrets: inherit` (organizations)
       # and this JSON object of {"NAME": "value"} (the caller sends `toJSON(secrets)`; the only way across repos of a
       # personal account). A name in both places takes the value from the JSON object.
-      ADDITIONAL_SECRETS_JSON: { required: false }
+      ADDITIONAL_SECRETS_JSON:
+        required: false
 
 permissions: {}
 
@@ -26,10 +44,14 @@ jobs:
     runs-on: ubuntu-latest
     environment: ${{ inputs.environment }}
     timeout-minutes: 20
-    permissions: { contents: read, id-token: write }
+    permissions:
+      contents: read
+      id-token: write
     steps:
       - uses: actions/checkout@v5
-        with: { path: instance, persist-credentials: false }
+        with:
+          path: instance
+          persist-credentials: false
       - uses: actions/checkout@v5
         with:
           repository: ${{ inputs.shared_repository }}
@@ -39,7 +61,8 @@ jobs:
 
       - name: Read the VM settings (validated, never secret)
         id: vm
-        env: { APP: "${{ inputs.app }}" }
+        env:
+          APP: "${{ inputs.app }}"
         run: |
           set -euo pipefail
           get() { python3 -I shared/scripts/render.py --instance instance --app "$APP" --get "$1"; }
@@ -144,7 +167,8 @@ jobs:
 
       - name: Record what was deployed (no values)
         if: success()
-        env: { APP: "${{ inputs.app }}" }
+        env:
+          APP: "${{ inputs.app }}"
         run: |
           {
             echo "### Deployed \`$APP\`"

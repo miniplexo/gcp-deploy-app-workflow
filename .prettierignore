@@ -1,0 +1,5 @@
+# Files that are rendered or copied verbatim, or are not YAML meant for the editor
+profiles/
+tests/fixture/
+terraform/
+*.md

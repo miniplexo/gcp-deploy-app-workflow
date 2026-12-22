@@ -323,6 +323,15 @@ refuse "runner: empty token" env -u GCP_TOKEN PREFLIGHT_API_BASE="http://127.0.0
 check "runner never prints the token" test "$(cat "$T"/pf-bad-*.md | grep -c 'test-token')" = 0
 kill $(cat "$T/mockpids") 2>/dev/null; wait 2>/dev/null
 
+# ---------------- workflow files ----------------
+if command -v npx >/dev/null 2>&1 && npx --yes prettier@3.10.3 --version >/dev/null 2>&1; then
+  check "workflow YAML is formatted (Prettier 3.10.3, see .prettierrc)" bash -c "cd '$SHARED' && npx --yes prettier@3.10.3 --check '.github/workflows/*.yml' 'examples/instance-repo/.github/workflows/*.yml'"
+else
+  echo "skipped: Prettier format check (npx or network not available)"
+fi
+check "no workflow uses the broken '&& empty-string ||' expression idiom" test "$(grep -rEc "&& ('|\")('|\") \|\|" "$SHARED/.github" "$SHARED/examples" | awk -F: '{n+=$2} END{print n+0}')" = 0
+check "setup.yml turns with_infra into the --no-infra flag in the shell" grep -q 'flag="--no-infra"' "$SHARED/.github/workflows/setup.yml"
+
 # ---------------- AUTOVAR_ variables, data and logs folders ----------------
 AV="$T/av.bundle"; "${RENDER[@]}" --instance "$FIX" --app vaultwarden --out "$AV" >/dev/null 2>&1
 env_of() { awk -v f="$2" 'NR>2 && $2==f{print $3}' "$1" | base64 -d; }

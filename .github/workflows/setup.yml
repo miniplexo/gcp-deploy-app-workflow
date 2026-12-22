@@ -5,25 +5,41 @@ name: setup
 on:
   workflow_call:
     inputs:
-      shared_repository: { type: string, required: true }
-      shared_ref:        { type: string, required: true }
-      with_infra:        { type: boolean, default: true, description: "also prepare the VM-creation account and the state bucket" }
+      shared_repository:
+        type: string
+        required: true
+      shared_ref:
+        type: string
+        required: true
+      with_infra:
+        type: boolean
+        default: true
+        description: "also prepare the VM-creation account and the state bucket"
 
-permissions: { contents: read }
+permissions:
+  contents: read
 
 jobs:
   setup:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-        with: { path: instance, persist-credentials: false }
+        with:
+          path: instance
+          persist-credentials: false
       - uses: actions/checkout@v5
-        with: { repository: "${{ inputs.shared_repository }}", ref: "${{ inputs.shared_ref }}", path: shared, persist-credentials: false }
+        with:
+          repository: "${{ inputs.shared_repository }}"
+          ref: "${{ inputs.shared_ref }}"
+          path: shared
+          persist-credentials: false
       - name: Write the commands to the run summary
         env:
           REPO: ${{ github.repository }}
-          NO_INFRA: ${{ inputs.with_infra && '' || '--no-infra' }}
+          WITH_INFRA: ${{ inputs.with_infra }}
         run: |
           set -euo pipefail
-          python3 -I shared/scripts/render.py --instance instance --gcp-setup --repo "$REPO" $NO_INFRA > "$RUNNER_TEMP/setup.md"
+          # (the shell decides; an expression like "a and empty-string or b" always yields b because an empty string is falsy)
+          flag=""; [ "$WITH_INFRA" = true ] || flag="--no-infra"
+          python3 -I shared/scripts/render.py --instance instance --gcp-setup --repo "$REPO" $flag > "$RUNNER_TEMP/setup.md"
           cat "$RUNNER_TEMP/setup.md" >> "$GITHUB_STEP_SUMMARY"

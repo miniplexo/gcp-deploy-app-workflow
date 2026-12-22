@@ -27,10 +27,10 @@ The instance repo has five small workflow files. Each step is a workflow you can
 | Workflow | What it does | Runs on |
 |---|---|---|
 | **Provision Everything** | the default: runs 2, 3 and 4 in order; if access is not ready it fails and runs 1 to print the commands | push to `main`, manual (inputs: `app`, `adopt`) |
-| **1 Setup** | prints the Google commands and the complete `gcp.env`; needs no Google access and does not fail | manual |
-| **2 Check access** | read-only: asks Google which permissions each account has, lists what is missing with the fix commands | manual |
-| **3 Provision VM** | Terraform: creates the VM if it is missing, applies changed VM settings (disk size, machine type, image), otherwise does nothing; the plan is printed first | manual |
-| **4 Deploy Apps** | every app one after the other, or the one you name; no access check or VM step, so it is the quick redeploy | manual |
+| **1. Print Setup Instructions** | prints the Google commands and the complete `gcp.env`; needs no Google access and does not fail | manual |
+| **2. Check Access** | read-only: asks Google which permissions each account has, lists what is missing with the fix commands | manual |
+| **3. Provision VM** | Terraform: creates the VM if it is missing, applies changed VM settings (disk size, machine type, image), otherwise does nothing; the plan is printed first | manual |
+| **4. Deploy Apps** | every app one after the other, or the one you name; no access check or VM step, so it is the quick redeploy | manual |
 
 On a fresh project the first **Provision Everything** run is meant to fail at the access check: run the script it printed in
 Cloud Shell, commit the `gcp.env` it prints, run again. The run is green only when the deploys succeeded.
