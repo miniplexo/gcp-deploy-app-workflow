@@ -209,7 +209,7 @@ check "setup renders"          "${SETUP[@]}"
 "${SETUP[@]}" 2>/dev/null | awk '/^```bash$/{n++; next} /^```$/{if(n==1) exit} n==1' >"$T/setup.sh"
 "${SETUP[@]}" 2>/dev/null >"$T/setup1.md"
 check "setup: optional VM account commands are in the script, commented" grep -q '^#   gcloud iam service-accounts create vault-1-vm ' "$T/setup1.md"
-check "setup: optional block says what to put in gcp.env" grep -q '^#   VM_SERVICE_ACCOUNT=vault-1-vm@my-proj-123.iam.gserviceaccount.com$' "$T/setup1.md"
+check "setup: optional block says what to put in gcp.env" grep -q '^#VM_SERVICE_ACCOUNT=vault-1-vm@my-proj-123.iam.gserviceaccount.com$' "$T/setup1.md"
 check "setup: optional block grants actAs to both accounts" test "$(grep -c 'add-iam-policy-binding vault-1-vm@my-proj-123.iam.gserviceaccount.com.*serviceAccountUser' "$T/setup1.md")" = 2
 check "setup: optional block has no live role grant" test "$(grep -c '^gcloud projects add-iam-policy-binding.*vault-1-vm@' "$T/setup1.md")" = 0
 check "setup: one script block only" test "$(grep -c '^```bash$' "$T/setup1.md")" = 1

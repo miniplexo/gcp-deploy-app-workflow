@@ -806,8 +806,8 @@ def gcp_setup(r, repo, with_infra=True):
         for who in (infra_sa, deploy_sa):
             if who:
                 add(f"# gcloud iam service-accounts add-iam-policy-binding {q(sample)} --project \"$PROJECT\" --member {q('serviceAccount:' + who)} --role roles/iam.serviceAccountUser >/dev/null")
-        add("# Then add this line to gcp.env in the repository:")
-        add(f"#   VM_SERVICE_ACCOUNT={sample}")
+        add("# Then remove the leading '#' of the VM_SERVICE_ACCOUNT line in the gcp.env printed at the end of this script")
+        add("# (it is already written with this name) and commit that gcp.env.")
         add("# ---------------------------------------------------------------------------------------------")
     add("")
     add("# Done. This is the complete gcp.env for the repository (also saved here as ./gcp.env):")
@@ -825,11 +825,13 @@ def gcp_setup(r, repo, with_infra=True):
     if vm_sa:
         add(f"VM_SERVICE_ACCOUNT={vm_sa}")
     else:
-        add("#VM_SERVICE_ACCOUNT=   # optional, see the commented block above; empty = the VM has no Google credentials")
+        add("# Optional: remove the leading '#' of the next line only if you ran the OPTIONAL service account commands above.")
+        add("# Left commented, the VM has no Google credentials.")
+        add(f"#VM_SERVICE_ACCOUNT={sample}")
     add("EOF")
     add("cat gcp.env")
     add("")
-    add("# If the VM already exists (it was not created by the infra workflow), let the deploy account log in to it:")
+    add("# If the VM already exists (it was not created by '3. Provision VM'), let the deploy account log in to it:")
     add(f"#   gcloud compute instances add-iam-policy-binding {vm} --project {project} --zone {zone} \\")
     add(f"#     --role roles/compute.osAdminLogin --member serviceAccount:{deploy_sa}")
     script = "\n".join(L)
@@ -896,7 +898,7 @@ def preflight_checks(r):
         {"id": "deploy-vm", "identity": "deploy", "api": "compute", "method": "POST", "after_vm": True,
          "path": f"/compute/v1/projects/{project}/zones/{zone}/instances/{vm}/testIamPermissions",
          "title": f"Deploy account can log in to the VM ({vm}, {zone})",
-         "on_404": f"VM {vm} does not exist in {project}/{zone} yet: run the infra workflow (apply), or check VM_NAME and GCP_ZONE",
+         "on_404": f"VM {vm} does not exist in {project}/{zone} yet: run '3. Provision VM' (or Provision Everything), or check VM_NAME and GCP_ZONE",
          "permissions": {"compute.instances.get": vm_fix, "compute.instances.osAdminLogin": vm_fix}},
     ]
     if vm_sa:
