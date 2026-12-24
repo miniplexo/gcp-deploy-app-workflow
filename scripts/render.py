@@ -777,38 +777,35 @@ def gcp_setup(r, repo, with_infra=True):
         for role in ("roles/compute.instanceAdmin.v1", "roles/compute.securityAdmin"):
             add(f"gcloud projects add-iam-policy-binding \"$PROJECT\" --member {q('serviceAccount:' + infra_sa)} --role {role} --condition=None >/dev/null")
     vm_sa = r._checked("VM_SERVICE_ACCOUNT", "") if "VM_SERVICE_ACCOUNT" in r.raw else ""
-    if vm_sa:
-        add("")
-        if not vm_sa.endswith(suffix):
-            r.err(f"VM_SERVICE_ACCOUNT must be an account of project {project} (ending {suffix})")
-            return None
-        add("# The VM runs as the service account you named (VM_SERVICE_ACCOUNT). Created here if missing; delete these lines if it exists.")
-        add(f"gcloud iam service-accounts describe {q(vm_sa)} --project \"$PROJECT\" >/dev/null 2>&1 || \\")
-        add(f"  gcloud iam service-accounts create {q(vm_sa.split('@')[0])} --project \"$PROJECT\" --display-name {q('VM ' + vm)}")
-        add("# Give it only what the VM needs. Typical: send logs to Cloud Logging (uncomment if wanted):")
-        add(f"#gcloud projects add-iam-policy-binding \"$PROJECT\" --member serviceAccount:{vm_sa} --role roles/logging.logWriter --condition=None")
-        for who in (infra_sa, deploy_sa):
-            if who:
-                add(f"gcloud iam service-accounts add-iam-policy-binding {q(vm_sa)} --project \"$PROJECT\" --member {q('serviceAccount:' + who)} --role roles/iam.serviceAccountUser >/dev/null")
-    if not vm_sa:
-        sample = f"{vm}-vm@{project}.iam.gserviceaccount.com"
-        add("")
-        add("# ---------------------------------------------------------------------------------------------")
-        add("# OPTIONAL: a service account for the VM. Nothing below runs unless you remove the leading '# '.")
-        add("# By default the VM has NO service account (the safest choice: nothing on it can call your project's APIs).")
-        add("# Create one only if something on the VM needs Google access, e.g. sending logs to Cloud Logging or pulling")
-        add("# private images from Artifact Registry. Deploys, SSH and your apps' secrets do not need it.")
-        add(f"# gcloud iam service-accounts describe {q(sample)} --project \"$PROJECT\" >/dev/null 2>&1 || \\")
-        add(f"#   gcloud iam service-accounts create {q(sample.split('@')[0])} --project \"$PROJECT\" --display-name {q('VM ' + vm)}")
-        add("# Give it only what the VM needs. Typical (logs to Cloud Logging):")
-        add(f"# gcloud projects add-iam-policy-binding \"$PROJECT\" --member serviceAccount:{sample} --role roles/logging.logWriter --condition=None")
-        add("# The accounts that create and log in to the VM must be allowed to use it:")
-        for who in (infra_sa, deploy_sa):
-            if who:
-                add(f"# gcloud iam service-accounts add-iam-policy-binding {q(sample)} --project \"$PROJECT\" --member {q('serviceAccount:' + who)} --role roles/iam.serviceAccountUser >/dev/null")
-        add("# Then remove the leading '#' of the VM_SERVICE_ACCOUNT line in the gcp.env printed at the end of this script")
-        add("# (it is already written with this name) and commit that gcp.env.")
-        add("# ---------------------------------------------------------------------------------------------")
+    if vm_sa and not vm_sa.endswith(suffix):
+        r.err(f"VM_SERVICE_ACCOUNT must be an account of project {project} (ending {suffix})")
+        return None
+    sa_email = vm_sa or f"{vm}-vm@{project}.iam.gserviceaccount.com"
+    add("")
+    add("# ---------------------------------------------------------------------------------------------")
+    add("# OPTIONAL: a service account for the VM. By default the VM has NO service account (the safest choice:")
+    add("# nothing on it can call your project's APIs). Create one only if something on the VM needs Google access,")
+    add("# e.g. sending logs to Cloud Logging or pulling private images from Artifact Registry.")
+    add("# Deploys, SSH and your apps' secrets do not need it.")
+    add("# To create it, run this script with CREATE_VM_SA=true (or change the next line to true):")
+    add(f'CREATE_VM_SA="${{CREATE_VM_SA:-{"true" if vm_sa else "false"}}}"')
+    add(f"VM_SA={q(sa_email)}")
+    add("# Roles for it, space separated: only what the VM needs. None by default; for logs: VM_SA_ROLES=roles/logging.logWriter")
+    add('VM_SA_ROLES="${VM_SA_ROLES:-}"')
+    add('if [ "$CREATE_VM_SA" = true ]; then')
+    add('  gcloud iam service-accounts describe "$VM_SA" --project "$PROJECT" >/dev/null 2>&1 || \\')
+    add(f"    gcloud iam service-accounts create {q(sa_email.split('@')[0])} --project \"$PROJECT\" --display-name {q('VM ' + vm)}")
+    add("  for role in $VM_SA_ROLES; do")
+    add('    gcloud projects add-iam-policy-binding "$PROJECT" --member "serviceAccount:$VM_SA" --role "$role" --condition=None >/dev/null')
+    add("  done")
+    for who in (infra_sa, deploy_sa):
+        if who:
+            add(f"  gcloud iam service-accounts add-iam-policy-binding \"$VM_SA\" --project \"$PROJECT\" --member {q('serviceAccount:' + who)} --role roles/iam.serviceAccountUser >/dev/null")
+    add('  VM_SA_LINE="VM_SERVICE_ACCOUNT=$VM_SA"')
+    add("else")
+    add('  VM_SA_LINE="#VM_SERVICE_ACCOUNT=$VM_SA"')
+    add("fi")
+    add("# ---------------------------------------------------------------------------------------------")
     add("")
     add("# Done. This is the complete gcp.env for the repository (also saved here as ./gcp.env):")
     add("cat > gcp.env <<EOF")
@@ -822,12 +819,8 @@ def gcp_setup(r, repo, with_infra=True):
         add(f"GCP_INFRA_SERVICE_ACCOUNT={infra_sa}")
         add(f"TF_STATE_BUCKET={bucket}")
         add(f"TF_STATE_PREFIX={prefix}")
-    if vm_sa:
-        add(f"VM_SERVICE_ACCOUNT={vm_sa}")
-    else:
-        add("# Optional: remove the leading '#' of the next line only if you ran the OPTIONAL service account commands above.")
-        add("# Left commented, the VM has no Google credentials.")
-        add(f"#VM_SERVICE_ACCOUNT={sample}")
+    add("# VM_SERVICE_ACCOUNT is set only when the VM runs as a service account (run this script with CREATE_VM_SA=true).")
+    add("$VM_SA_LINE")
     add("EOF")
     add("cat gcp.env")
     add("")

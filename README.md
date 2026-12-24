@@ -215,7 +215,7 @@ and the `preflight` workflow checks the result.
 4. In Google Cloud Shell (with that project selected) save the whole script as a file and run it: `cloudshell edit setup-gcp.sh`,
    paste, save, then `bash setup-gcp.sh`. It enables the APIs, creates the service accounts, the Workload Identity pool and
    provider (restricted to this repository), the state bucket and the role bindings, and can be run again safely. It also
-   contains, commented out, the commands for an optional service account for the VM. It ends by writing and printing the
+   has an optional service account for the VM behind one flag: run it with `CREATE_VM_SA=true` (and `VM_SA_ROLES="roles/..."` for the roles it needs, none by default). It ends by writing and printing the
    complete `gcp.env`: replace the file in the repository with it and commit.
 5. Run the workflow again. The **access** stage signs in as each account and asks Google which permissions it has
    (`testIamPermissions`, nothing is created or changed), then lists what is missing with the exact commands to fix it.
@@ -231,7 +231,7 @@ use and have not been run against a real project: if a real run needs another pe
 
 The infra workflow creates only the VM side: the VM, its two disks, the IAP firewall rule and the login role on the VM. It
 never creates service accounts or changes project IAM. The VM runs without a service account unless you set
-`VM_SERVICE_ACCOUNT` (a `gcp.env` setting) to one you created yourself (the setup script has the commands, commented out). The infra account
+`VM_SERVICE_ACCOUNT` (a `gcp.env` setting) to one you created yourself (run the setup script with `CREATE_VM_SA=true` to create it). The infra account
 therefore needs only `compute.instanceAdmin.v1` and `compute.securityAdmin` on the project plus access to the state bucket
 (not verified against a real plan yet: if Terraform names a missing permission, grant it). A state bucket you name in
 `gcp.env` is never created or changed by the setup, it only prints the access grant. Protect the infra Environment with reviewers anyway.

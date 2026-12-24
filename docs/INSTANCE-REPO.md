@@ -35,7 +35,7 @@ other value derived by convention. A value you set is always kept as written, so
 | `GCP_WIF_PROVIDER`, `GCP_SERVICE_ACCOUNT` | the deploy identity: Workload Identity provider and service account used for IAP SSH |
 | `GCP_INFRA_WIF_PROVIDER`, `GCP_INFRA_SERVICE_ACCOUNT` | the identity that creates the VM (Terraform); separate from the deploy one |
 | `TF_STATE_BUCKET`, `TF_STATE_PREFIX` | Terraform state in Google Cloud Storage; the bucket may be in another project and is never created by the setup if you named it |
-| `VM_SERVICE_ACCOUNT` | optional service account the VM runs as; leave unset for a VM with no Google credentials |
+| `VM_SERVICE_ACCOUNT` | optional service account the VM runs as; leave unset for a VM with no Google credentials. Run the setup script with `CREATE_VM_SA=true` to create it and have the printed `gcp.env` carry this line (`VM_SA_ROLES` lists the roles it gets, none by default) |
 
 These keys are refused in `common.env`, `app.env` and any other file.
 

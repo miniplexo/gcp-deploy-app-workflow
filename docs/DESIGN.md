@@ -49,7 +49,7 @@ backends could be added), managing DNS or Cloudflare itself.
 5. **Least-privilege infrastructure.** Terraform creates only the VM side: VM, two persistent disks, an IAP-only SSH
    firewall rule, the OS Login role on the VM. It never creates service accounts or changes project IAM; the user (via the
    printed script) creates the Google-side identities. The VM has **no service account by default**; `VM_SERVICE_ACCOUNT`
-   is optional and user-created, and the setup script prints the commands for it, commented out, so users learn it exists.
+   is optional and user-created, and the setup script has it behind one flag (`CREATE_VM_SA=true`, roles via `VM_SA_ROLES`, none by default), so users learn it exists and need no editing to opt in.
    Deploy and infra use **separate Workload Identity identities**; the state bucket may live in another project.
    Known gap: both identities currently trust the whole repository (see STATUS: bind the infra identity to an Environment).
 

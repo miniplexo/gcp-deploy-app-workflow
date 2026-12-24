@@ -208,10 +208,6 @@ SETUP=("${RENDER[@]}" --instance "$GS" --gcp-setup --repo acme/my-apps)
 check "setup renders"          "${SETUP[@]}"
 "${SETUP[@]}" 2>/dev/null | awk '/^```bash$/{n++; next} /^```$/{if(n==1) exit} n==1' >"$T/setup.sh"
 "${SETUP[@]}" 2>/dev/null >"$T/setup1.md"
-check "setup: optional VM account commands are in the script, commented" grep -q '^#   gcloud iam service-accounts create vault-1-vm ' "$T/setup1.md"
-check "setup: optional block says what to put in gcp.env" grep -q '^#VM_SERVICE_ACCOUNT=vault-1-vm@my-proj-123.iam.gserviceaccount.com$' "$T/setup1.md"
-check "setup: optional block grants actAs to both accounts" test "$(grep -c 'add-iam-policy-binding vault-1-vm@my-proj-123.iam.gserviceaccount.com.*serviceAccountUser' "$T/setup1.md")" = 2
-check "setup: optional block has no live role grant" test "$(grep -c '^gcloud projects add-iam-policy-binding.*vault-1-vm@' "$T/setup1.md")" = 0
 check "setup: one script block only" test "$(grep -c '^```bash$' "$T/setup1.md")" = 1
 check "setup: writes and prints the whole gcp.env" grep -q '^cat > gcp.env <<EOF$' "$T/setup1.md"
 check "setup script is valid bash" bash -n "$T/setup.sh"
@@ -231,6 +227,45 @@ check "setup script stops when the project cannot be read" test "$rc" = 1
 check "setup script says what to do" grep -q 'Either it does not exist, or the Google account you are signed in with cannot see it' "$T/setup-out.txt"
 check "setup script names the project in the message" grep -q 'Cannot read the project "my-proj-123"' "$T/setup-out.txt"
 check "setup script changes nothing before the project is confirmed" test "$(grep -vc '^projects describe' "$T/gcloud.log")" = 0
+# --- the optional VM service account is one flag; run the script against a fake gcloud that succeeds
+FAKEOK="$T/fakeok"; mkdir -p "$FAKEOK"
+cat >"$FAKEOK/gcloud" <<'EOT'
+#!/bin/bash
+echo "$*" >>"$FAKE_LOG"
+case "$*" in
+  "projects describe"*) echo 123456789; exit 0;;
+  "billing projects describe"*) echo True; exit 0;;
+  "iam service-accounts describe"*) exit 1;;
+esac
+exit 0
+EOT
+chmod +x "$FAKEOK/gcloud"
+run_setup() { # run_setup NAME SCRIPT [VAR=value ...]: runs the script in its own folder, log in $T/NAME.log, result in $T/NAME/gcp.env
+  local name="$1" script="$2"; shift 2
+  mkdir -p "$T/$name"; FAKE_LOG="$T/$name.log"; : >"$FAKE_LOG"
+  (cd "$T/$name" && env FAKE_LOG="$FAKE_LOG" PATH="$FAKEOK:$PATH" "$@" bash "$script" >"$T/$name.out" 2>&1)
+}
+check "setup explains the optional VM account" grep -q 'OPTIONAL: a service account for the VM' "$T/setup.sh"
+run_setup vmsa-off "$T/setup.sh" X=1
+check "setup (default): script succeeds"                         test -s "$T/vmsa-off/gcp.env"
+check "setup (default): no VM service account is created"       test "$(grep -c 'service-accounts create vault-1-vm' "$T/vmsa-off.log")" = 0
+check "setup (default): gcp.env has the commented VM account"    grep -q '^#VM_SERVICE_ACCOUNT=vault-1-vm@my-proj-123.iam.gserviceaccount.com$' "$T/vmsa-off/gcp.env"
+check "setup (default): no live VM account line"                 test "$(grep -c '^VM_SERVICE_ACCOUNT=' "$T/vmsa-off/gcp.env")" = 0
+run_setup vmsa-on "$T/setup.sh" CREATE_VM_SA=true
+check "setup (CREATE_VM_SA=true): the account is created"        grep -q 'service-accounts create vault-1-vm --project my-proj-123' "$T/vmsa-on.log"
+check "setup (CREATE_VM_SA=true): both accounts may use it"      test "$(grep -c 'add-iam-policy-binding vault-1-vm@my-proj-123.iam.gserviceaccount.com.*roles/iam.serviceAccountUser' "$T/vmsa-on.log")" = 2
+check "setup (CREATE_VM_SA=true): it gets no role by default"    test "$(grep -c 'projects add-iam-policy-binding my-proj-123 --member serviceAccount:vault-1-vm@' "$T/vmsa-on.log")" = 0
+check "setup (CREATE_VM_SA=true): gcp.env has the live line"     grep -q '^VM_SERVICE_ACCOUNT=vault-1-vm@my-proj-123.iam.gserviceaccount.com$' "$T/vmsa-on/gcp.env"
+run_setup vmsa-roles "$T/setup.sh" CREATE_VM_SA=true "VM_SA_ROLES=roles/logging.logWriter roles/artifactregistry.reader"
+check "setup (VM_SA_ROLES): each role is granted"                test "$(grep -c 'projects add-iam-policy-binding my-proj-123 --member serviceAccount:vault-1-vm@my-proj-123.iam.gserviceaccount.com --role roles/\(logging.logWriter\|artifactregistry.reader\) ' "$T/vmsa-roles.log")" = 2
+cp -r "$GS" "$T/gsv"; echo 'VM_SERVICE_ACCOUNT=vm-run@my-proj-123.iam.gserviceaccount.com' >>"$T/gsv/gcp.env"
+"${RENDER[@]}" --instance "$T/gsv" --gcp-setup --repo acme/my-apps 2>/dev/null | awk '/^```bash$/{n++; next} /^```$/{if(n==1) exit} n==1' >"$T/setupv.sh"
+run_setup vmsa-named "$T/setupv.sh" X=1
+check "setup (named in gcp.env): created without any flag"       grep -q 'service-accounts create vm-run --project my-proj-123' "$T/vmsa-named.log"
+check "setup (named in gcp.env): gcp.env has the live line"      grep -q '^VM_SERVICE_ACCOUNT=vm-run@my-proj-123.iam.gserviceaccount.com$' "$T/vmsa-named/gcp.env"
+run_setup vmsa-named-off "$T/setupv.sh" CREATE_VM_SA=false
+check "setup (named, CREATE_VM_SA=false): not created"           test "$(grep -c 'service-accounts create vm-run' "$T/vmsa-named-off.log")" = 0
+check "setup (named in gcp.env): both accounts may use it"       test "$(grep -c 'add-iam-policy-binding vm-run@my-proj-123.iam.gserviceaccount.com.*roles/iam.serviceAccountUser' "$T/vmsa-named.log")" = 2
 check "setup derives names"    grep -q '^GCP_SERVICE_ACCOUNT=vault-1-deploy@my-proj-123.iam.gserviceaccount.com$' "$T/setup.sh"
 check "setup derives provider" grep -q '^GCP_WIF_PROVIDER=projects/\$NUMBER/locations/global/workloadIdentityPools/github/providers/acme-my-apps$' "$T/setup.sh"
 check "setup restricts to repo" grep -q "assertion.repository == \"acme/my-apps\"" "$T/setup.sh"
@@ -238,20 +273,12 @@ check "setup bucket and region" grep -q 'buckets create gs://my-proj-123-tfstate
 check "setup --no-infra"       test "$("${SETUP[@]}" --no-infra 2>/dev/null | grep -c 'TF_STATE_BUCKET\|compute.admin\|-infra')" = 0
 check "setup: least-privilege roles" test "$(grep -c 'roles/compute.instanceAdmin.v1\|roles/compute.securityAdmin' "$T/setup.sh")" = 2
 check "setup: no account or IAM admin" test "$(grep -c 'serviceAccountAdmin\|projectIamAdmin\|roles/compute.admin' "$T/setup.sh")" = 0
-check "setup: no live VM account command unless named" test "$(grep -v '^#' "$T/setup.sh" | grep -c 'vault-1-vm')" = 0
 cp -r "$GS" "$T/gsv"; echo 'VM_SERVICE_ACCOUNT=vm-run@my-proj-123.iam.gserviceaccount.com' >>"$T/gsv/gcp.env"
 "${RENDER[@]}" --instance "$T/gsv" --gcp-setup --repo acme/my-apps 2>/dev/null >"$T/setupv.md"
-check "setup explains the optional VM account" test "$("${SETUP[@]}" 2>/dev/null | grep -c "OPTIONAL: a service account for the VM")" = 1
-check "setup: no explanation when it is set" test "$(grep -c "OPTIONAL: a service account for the VM" "$T/setupv.md")" = 0
-check "setup: named VM account is created (not just a comment)" grep -q '^  gcloud iam service-accounts create vm-run ' "$T/setupv.md"
-check "setup: VM account gets no role by default" test "$(grep -c '^gcloud projects add-iam-policy-binding.*vm-run@' "$T/setupv.md")" = 0
-check "setup: gcp.env output carries the named VM account" grep -q '^VM_SERVICE_ACCOUNT=vm-run@my-proj-123.iam.gserviceaccount.com$' "$T/setupv.md"
-check "setup: gcp.env output has a commented VM account line when unset" grep -q '^#VM_SERVICE_ACCOUNT=' "$T/setup1.md"
 cp -r "$GS" "$T/gsw"; echo 'VM_SERVICE_ACCOUNT=vm-run@my-proj-123.iam.gserviceaccount.com' >>"$T/gsw/common.env"
 refuse "VM_SERVICE_ACCOUNT in common.env is refused (belongs in gcp.env)" "${RENDER[@]}" --instance "$T/gsw" --gcp-setup --repo acme/my-apps
 cp -r "$GS" "$T/gsx"; echo 'VM_SERVICE_ACCOUNT=' >>"$T/gsx/gcp.env"
 check "an empty VM_SERVICE_ACCOUNT in gcp.env means none" "${RENDER[@]}" --instance "$T/gsx" --gcp-setup --repo acme/my-apps
-check "setup: named VM account gets actAs grants" test "$(grep -c 'add-iam-policy-binding vm-run@my-proj-123.iam.gserviceaccount.com.*serviceAccountUser' "$T/setupv.md")" = 2
 check "tfvars service_account default empty" test "$("${RENDER[@]}" --instance "$V" --tfvars 2>/dev/null | python3 -c 'import json,sys;print(repr(json.load(sys.stdin)["service_account"]))')" = "''"
 printf 'GCP_SERVICE_ACCOUNT=ci-deploy@my-proj-123.iam.gserviceaccount.com\nTF_STATE_BUCKET=my-own-bucket\nGCP_WIF_PROVIDER=projects/42/locations/global/workloadIdentityPools/mypool/providers/myprov\n' >>"$GS/gcp.env"
 "${SETUP[@]}" 2>/dev/null >"$T/setup2.md"
