@@ -44,10 +44,11 @@ docs/                      DESIGN.md, STATUS.md, INSTANCE-REPO.md
   (`VM_SERVICE_ACCOUNT`). Deploy and infra use separate Google identities.
 - **Secrets are never printed.** Show secret names only. Tokens are masked and never echoed. `render.py` runs with `--mask`.
 - **Google settings live only in `gcp.env`** and are refused anywhere else, and only what cannot be worked out is in it:
-  `GCP_PROJECT`, `GCP_PROJECT_NUMBER`, `GCP_ZONE`, optional `VM_SERVICE_ACCOUNT`. **Derive, never read, anything derivable**
-  (provider, deploy/infra/VM accounts, state bucket and prefix): only `derive_names()` in `render.py` computes them, and the
-  setup script, workflows, access checks and Terraform all use it. Do not add overrides or new "typed" names; the owner decided
-  this in Dec 2026 (a typed value can be wrong, a computed one cannot). Workload Identity needs the project NUMBER (it rejects ids).
+  `GCP_PROJECT`, `GCP_PROJECT_NUMBER`, `GCP_ZONE`, optional `VM_SERVICE_ACCOUNT`, optional `TF_STATE_BUCKET` (blank = derived
+  `<project>-tfstate`; a value is the override, never created by the setup). **Derive, never read, anything else derivable**
+  (provider, deploy/infra/VM accounts, state prefix): only `derive_names()` in `render.py` computes them, and the
+  setup script, workflows, access checks and Terraform all use it. Do not add other overrides or new "typed" names; the owner decided
+  this in Dec 2026 (a typed value can be wrong, a computed one cannot) and made `TF_STATE_BUCKET` the one exception. Workload Identity needs the project NUMBER (it rejects ids).
 - **Compose files are copied verbatim** (no placeholders processed). Docker Compose reads `${VAR}` from the rendered `.env`.
 - **Names starting with `AUTOVAR_` are reserved** for values the tool writes into each app's `.env`; refuse them anywhere else.
 - **`apps/<app>/` is replaced on every deploy; `data/<app>/` and `logs/<app>/` are never written or cleaned by the deploy.**

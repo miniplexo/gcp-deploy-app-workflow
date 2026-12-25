@@ -50,7 +50,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 shared/scripts/render.py --instance instance --tfvars > "$RUNNER_TEMP/vm.tfvars.json"
-          # assign first: a failure inside echo "$(...)" would not stop the step
+            # assign first: a failure inside echo "$(...)" would not stop the step
           project="$(jq -er .project "$RUNNER_TEMP/vm.tfvars.json")"
           # the provider, the infra account and the state location are derived, never typed
           names="$(python3 shared/scripts/render.py --instance instance --repo "$GITHUB_REPOSITORY" --derived)"

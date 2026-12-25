@@ -75,7 +75,7 @@ apps/<app>/app.env            values of that app
 apps/<app>/files/...          optional: extra files, or replacements of profile files
 .github/workflows/*.yml          the callers: provision-everything, setup, check-access, provision-vm, deploy-apps (see examples/instance-repo/)
 ```
-The Google settings (`GCP_PROJECT`, `GCP_PROJECT_NUMBER`, `GCP_ZONE`, optionally `VM_SERVICE_ACCOUNT`) are not secrets and live in `gcp.env`, the only file that may hold them. Everything else (the Workload Identity provider, the deploy, infra and VM accounts, the state bucket and prefix) is **derived** by the pipeline from those, `VM_NAME` and the repository name, so there is nothing to type and nothing to get wrong. See *Setting up a Google project* below.
+The Google settings (`GCP_PROJECT`, `GCP_PROJECT_NUMBER`, `GCP_ZONE`, optionally `TF_STATE_BUCKET`, blank by default, and `VM_SERVICE_ACCOUNT`) are not secrets and live in `gcp.env`, the only file that may hold them. Everything else (the Workload Identity provider, the deploy, infra and VM accounts, the state bucket and prefix) is **derived** by the pipeline from those, `VM_NAME` and the repository name, so there is nothing to type and nothing to get wrong. See *Setting up a Google project* below.
 Secrets: whatever the apps reference as `${secrets.NAME}`, stored as GitHub secrets of the instance repo.
 **Two ways secrets reach the shared workflow, always merged:** the secrets passed with `secrets: inherit` (works inside one
 organization or enterprise) and the optional `ADDITIONAL_SECRETS_JSON` input, a JSON object of `{"NAME": "value"}`.
@@ -183,7 +183,7 @@ The instance repo declares the VM; this repo provides the Terraform and the work
   `APPS_ROOT` is relative to the data disk and `DATA_MOUNT` cannot be set, no secrets) and hands them to Terraform as JSON.
   The instance repo never supplies HCL.
 * **State**: Google Cloud Storage only (add other providers here by adding a backend and an input). The instance
-  state lives in `gs://<project>-tfstate` under the prefix `VM_NAME`, and the infra account is `<VM_NAME>-infra@<project>.iam.gserviceaccount.com`
+  state lives in `gs://<project>-tfstate` (or the bucket you put in `TF_STATE_BUCKET`, which the setup never creates) under the prefix `VM_NAME`, and the infra account is `<VM_NAME>-infra@<project>.iam.gserviceaccount.com`
   (all derived); it signs in through Workload Identity Federation, no key file exists.
   Terraform uses the infra identity for the state as well.
   Use a separate `infra` Environment with required reviewers; this identity is more powerful than the deploy one.

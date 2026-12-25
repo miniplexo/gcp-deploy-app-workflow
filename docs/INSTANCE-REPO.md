@@ -30,15 +30,16 @@ One `KEY=value` per line. Set `GCP_PROJECT` and `GCP_ZONE` to start; the setup s
 Nothing else is typed: the Workload Identity provider, the deploy, infra and VM accounts, and the state bucket and prefix are **derived** on every
 run from these, `VM_NAME` and the repository name, in one function (`derive_names` in `render.py`), so the setup script, the workflows, the access
 checks and Terraform always agree. The derived names are `<VM_NAME>-deploy|infra|vm@<project>.iam.gserviceaccount.com`, pool `github`,
-provider = the repository name (`owner/repo` becomes `owner-repo`), bucket `<project>-tfstate`, state prefix `VM_NAME`.
+provider = the repository name (`owner/repo` becomes `owner-repo`), bucket `<project>-tfstate` (unless you set `TF_STATE_BUCKET`), state prefix `VM_NAME`.
 
 | Key | Meaning |
 |---|---|
 | `GCP_PROJECT`, `GCP_ZONE` | where the VM lives |
 | `GCP_PROJECT_NUMBER` | the numeric project number, printed by the setup script. It cannot be derived: Workload Identity rejects project ids, and the sign-in needs it before any login. Look it up with `gcloud projects describe <project> --format='value(projectNumber)'` |
+| `TF_STATE_BUCKET` | optional, blank by default. Blank: the state bucket is `<project>-tfstate`, created by the setup script. A bucket name here is the override: it is used as written, may be in another project, and is never created or changed by the setup (it only grants the infra account access), so create it yourself first. The state prefix stays `VM_NAME` |
 | `VM_SERVICE_ACCOUNT` | optional service account the VM runs as; leave unset for a VM with no Google credentials. Run the setup script with `CREATE_VM_SA=true` to create it and have the printed `gcp.env` carry this line (`VM_SA_ROLES` lists the roles it gets, none by default) |
 
-These keys are refused in `common.env`, `app.env` and any other file. Any other key in `gcp.env` (including the old `GCP_WIF_PROVIDER`, `GCP_SERVICE_ACCOUNT`, `GCP_INFRA_*` and `TF_STATE_*`) is refused: delete the line. `VM_NAME` may have at most 23 characters, because the account names are derived from it.
+These keys are refused in `common.env`, `app.env` and any other file. Any other key in `gcp.env` (including the old `GCP_WIF_PROVIDER`, `GCP_SERVICE_ACCOUNT`, `GCP_INFRA_*` and `TF_STATE_PREFIX`) is refused: delete the line. `VM_NAME` may have at most 23 characters, because the account names are derived from it.
 
 ### `common.env` (values shared by all apps)
 | Key | Meaning |

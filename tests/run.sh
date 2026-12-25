@@ -176,12 +176,12 @@ check "tfvars: the login role goes to the derived deploy account" test "$("${REN
 cp -r "$V" "$T/vlong"; sed -i 's/^VM_NAME=.*/VM_NAME=a-very-long-vm-name-xxxx/' "$T/vlong/common.env"
 refuse "tfvars: VM_NAME too long for the derived account names" "${RENDER[@]}" --instance "$T/vlong" --tfvars
 # values we can derive are not read from gcp.env any more: each old key is refused there, with the allowed keys listed
-for old in GCP_WIF_PROVIDER GCP_SERVICE_ACCOUNT GCP_INFRA_WIF_PROVIDER GCP_INFRA_SERVICE_ACCOUNT TF_STATE_BUCKET TF_STATE_PREFIX; do
+for old in GCP_WIF_PROVIDER GCP_SERVICE_ACCOUNT GCP_INFRA_WIF_PROVIDER GCP_INFRA_SERVICE_ACCOUNT TF_STATE_PREFIX; do
   cp -r "$V" "$T/vold"; echo "$old=x" >>"$T/vold/gcp.env"
   refuse "gcp.env no longer takes $old" "${RENDER[@]}" --instance "$T/vold" --tfvars; rm -rf "$T/vold"
 done
-cp -r "$V" "$T/vold"; echo "TF_STATE_BUCKET=x" >>"$T/vold/gcp.env"
-check "the refusal lists what gcp.env takes" bash -c "python3 -I scripts/render.py --instance '$T/vold' --tfvars 2>&1 | grep -q 'allowed: GCP_PROJECT, GCP_PROJECT_NUMBER, GCP_ZONE, VM_SERVICE_ACCOUNT'"
+cp -r "$V" "$T/vold"; echo "TF_STATE_PREFIX=x" >>"$T/vold/gcp.env"
+check "the refusal lists what gcp.env takes" bash -c "python3 -I scripts/render.py --instance '$T/vold' --tfvars 2>&1 | grep -q 'allowed: GCP_PROJECT, GCP_PROJECT_NUMBER, GCP_ZONE, TF_STATE_BUCKET, VM_SERVICE_ACCOUNT'"
 rm -rf "$T/vold"
 check "tfvars content"  test "$("${RENDER[@]}" --instance "$V" --tfvars 2>/dev/null | python3 -c 'import json,sys;d=json.load(sys.stdin);print(d["vm_name"],d["data_disk_gb"],d["deletion_protection"],d["admin_members"])')" = "vault-1 20 True []"
 check "tfvars: VM account from gcp.env"  bash -c "cp -r \"$V\" \"$T/vsa\"; echo VM_SERVICE_ACCOUNT=vm-run@p.iam.gserviceaccount.com >>\"$T/vsa/gcp.env\"; python3 -I scripts/render.py --instance \"$T/vsa\" --tfvars | python3 -c \"import json,sys;print(json.load(sys.stdin)[\\\"service_account\\\"])\" | grep -qx vm-run@p.iam.gserviceaccount.com"
@@ -330,7 +330,7 @@ check "setup derives the infra account"    grep -q 'service-accounts create vaul
 check "setup derives the provider from the repository" grep -q 'providers create-oidc acme-my-apps ' "$T/setup.sh"
 check "setup binds the account to this repository only" grep -q 'workloadIdentityPools/github/attribute.repository/acme/my-apps' "$T/setup.sh"
 check "setup prints the project number" grep -q '^GCP_PROJECT_NUMBER=\$NUMBER$' "$T/setup.sh"
-check "setup prints no value the pipeline can derive" test "$(grep -c '^GCP_WIF_PROVIDER\|^GCP_SERVICE_ACCOUNT\|^GCP_INFRA\|^TF_STATE' "$T/setup.sh")" = 0
+check "setup prints no value the pipeline can derive" test "$(grep -c '^GCP_WIF_PROVIDER\|^GCP_SERVICE_ACCOUNT\|^GCP_INFRA\|^TF_STATE_PREFIX' "$T/setup.sh")" = 0
 check "setup restricts to repo" grep -q "assertion.repository == \"acme/my-apps\"" "$T/setup.sh"
 check "setup bucket and region" grep -q 'buckets create gs://my-proj-123-tfstate .*--location europe-west1 ' "$T/setup.sh"
 check "setup --no-infra"       test "$("${SETUP[@]}" --no-infra 2>/dev/null | grep -c 'TF_STATE_BUCKET\|compute.admin\|-infra')" = 0
@@ -353,7 +353,21 @@ check "setup creates nothing after a wrong number" test "$(grep -c 'iam service-
 refuse "setup needs --repo"    "${RENDER[@]}" --instance "$GS" --gcp-setup
 refuse "setup bad --repo"      "${RENDER[@]}" --instance "$GS" --gcp-setup --repo 'a b;c'
 refuse "setup needs project"   "${RENDER[@]}" --instance "$FIX" --gcp-setup --repo acme/my-apps
-for old in GCP_WIF_PROVIDER GCP_SERVICE_ACCOUNT GCP_INFRA_WIF_PROVIDER GCP_INFRA_SERVICE_ACCOUNT TF_STATE_BUCKET TF_STATE_PREFIX; do
+# --- TF_STATE_BUCKET: blank (or absent) = derived <project>-tfstate; a value is the override and is never created by the setup
+check "setup (default): the printed gcp.env has a blank TF_STATE_BUCKET line" grep -q '^TF_STATE_BUCKET=$' "$T/vmsa-off/gcp.env"
+check "setup (default): the script creates the derived bucket" grep -q 'run gcloud storage buckets create gs://my-proj-123-tfstate' "$T/setup.sh"
+mkdir -p "$T/bk"; cp -r "$GS" "$T/bk/blank"; echo 'TF_STATE_BUCKET=' >>"$T/bk/blank/gcp.env"
+cp -r "$GS" "$T/bk/own"; echo 'TF_STATE_BUCKET=team-state-bucket' >>"$T/bk/own/gcp.env"
+cp -r "$GS" "$T/bk/bad"; echo 'TF_STATE_BUCKET=Bad_Bucket' >>"$T/bk/bad/gcp.env"
+check "derived: a blank TF_STATE_BUCKET means the derived name" test "$("${RENDER[@]}" --instance "$T/bk/blank" --repo acme/my-apps --gcp-setup 2>/dev/null | grep -c 'buckets create gs://my-proj-123-tfstate')" = 1
+refuse "TF_STATE_BUCKET must be a bucket name" "${RENDER[@]}" --instance "$T/bk/bad" --repo acme/my-apps --gcp-setup
+"${RENDER[@]}" --instance "$T/bk/own" --repo acme/my-apps --gcp-setup 2>/dev/null >"$T/bk-own.md"
+check "setup (own bucket): never creates or changes it" test "$(grep -c 'buckets create\|buckets update' "$T/bk-own.md")" = 0
+check "setup (own bucket): still grants the infra account on it" grep -q 'buckets add-iam-policy-binding gs://team-state-bucket' "$T/bk-own.md"
+check "setup (own bucket): the printed gcp.env keeps the line" grep -q '^TF_STATE_BUCKET=team-state-bucket$' "$T/bk-own.md"
+check "setup (own bucket): no 'name taken' explanation (it is not created here)" test "$(grep -c 'bucket name is not available' "$T/bk-own.md")" = 0
+check "setup (own bucket): intro still mentions the option" grep -q 'TF_STATE_BUCKET' "$T/bk-own.md"
+for old in GCP_WIF_PROVIDER GCP_SERVICE_ACCOUNT GCP_INFRA_WIF_PROVIDER GCP_INFRA_SERVICE_ACCOUNT TF_STATE_PREFIX; do
   cp -r "$GS" "$T/gs2"; echo "$old=x" >>"$T/gs2/gcp.env"
   refuse "setup: gcp.env no longer takes $old" "${RENDER[@]}" --instance "$T/gs2" --gcp-setup --repo acme/my-apps; rm -rf "$T/gs2"
 done
@@ -381,6 +395,12 @@ check "preflight: the state bucket is derived" grep -q 'storage/v1/b/my-proj-123
 # --derived: what the workflows read
 DER=("${RENDER[@]}" --repo acme/my-apps --derived)
 check "derived: all names" test "$("${DER[@]}" --instance "$PF" 2>/dev/null | python3 -c 'import json,sys;d=json.load(sys.stdin);print(d["wif"],d["deploy_sa"],d["infra_sa"],d["bucket"],d["prefix"])')" = "projects/123456789012/locations/global/workloadIdentityPools/github/providers/acme-my-apps vault-1-deploy@my-proj-123.iam.gserviceaccount.com vault-1-infra@my-proj-123.iam.gserviceaccount.com my-proj-123-tfstate vault-1"
+cp -r "$PF" "$T/pfo"; echo 'TF_STATE_BUCKET=team-state-bucket' >>"$T/pfo/gcp.env"
+check "derived: an own bucket is used as written" test "$("${DER[@]}" --instance "$T/pfo" 2>/dev/null | python3 -c 'import json,sys;d=json.load(sys.stdin);print(d["bucket"],d["bucket_own"])')" = "team-state-bucket True"
+check "derived: the default bucket is not marked as yours" test "$("${DER[@]}" --instance "$PF" 2>/dev/null | python3 -c 'import json,sys;d=json.load(sys.stdin);print(d["bucket"],d["bucket_own"])')" = "my-proj-123-tfstate False"
+"${PFC[@]}" --instance "$T/pfo" --vm-stage >"$T/pfo.json" 2>/dev/null
+check "preflight checks the bucket you named" grep -q 'storage/v1/b/team-state-bucket/' "$T/pfo.json"
+check "preflight: a missing own bucket is not 'created by the setup'" grep -q 'it is yours (TF_STATE_BUCKET)' "$T/pfo.json"
 refuse "derived needs the project number" "${DER[@]}" --instance "$T/pf3"
 refuse "derived needs --repo" "${RENDER[@]}" --instance "$PF" --derived
 refuse "derived rejects a bad --repo" "${RENDER[@]}" --instance "$PF" --derived --repo 'a b;c'

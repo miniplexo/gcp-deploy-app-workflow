@@ -2,7 +2,7 @@
 
 Where the project stands. Update it in the same change as the work. Last updated: 2026-12-25.
 
-## Done and covered by `tests/run.sh` (256 checks at the time of writing)
+## Done and covered by `tests/run.sh` (267 checks at the time of writing)
 
 - Renderer: profiles, placeholders (`${NAME}`, `${secrets.NAME}`, `${sq.NAME}`, `$${`), `%include`, modes, value-rules,
   env-file escaping, verbatim compose files, value precedence, `AUTOVAR_` provided variables, `DATA_ROOT` / `LOGS_ROOT` /
