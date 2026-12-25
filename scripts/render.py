@@ -855,6 +855,8 @@ def gcp_setup(r, repo, with_infra=True):
     add("")
     add('step "4. What the deploy account may do (SSH through IAP; the login role on the VM is in the note at the end)"')
     add(f"run gcloud projects add-iam-policy-binding \"$PROJECT\" --member {q('serviceAccount:' + deploy_sa)} --role roles/iap.tunnelResourceAccessor --condition=None")
+    add("# read-only on Compute: 'gcloud compute ssh' reads the project (compute.projects.get), as a real deploy showed")
+    add(f"run gcloud projects add-iam-policy-binding \"$PROJECT\" --member {q('serviceAccount:' + deploy_sa)} --role roles/compute.viewer --condition=None")
     if infra_sa:
         add("")
         add('step "5. Terraform state bucket, and what the infra account may do (it is a powerful account: keep its Environment protected)"')
@@ -966,11 +968,11 @@ def preflight_checks(r, repo, vm_stage=False):
     checks = [
         {"id": "deploy-project", "identity": "deploy", "api": "crm", "method": "POST",
          "path": f"/v1/projects/{project}:testIamPermissions",
-         "title": f"Deploy account can use the IAP tunnel ({project})",
-         # Only what the setup grants. compute.projects.get (project metadata, for OS Login) was checked before and removed: nothing
-         # shows the deploy needs it, so it is not required or granted. If a real deploy fails on it, add it back AND grant it in the setup.
+         "title": f"Deploy account can use IAP and read the project ({project})",
+         # compute.projects.get is needed by 'gcloud compute ssh' (a real deploy failed without it); roles/compute.viewer, granted by the setup, gives it
          "permissions": {
-             "iap.tunnelInstances.accessViaIAP": bind_project(deploy_sa, "roles/iap.tunnelResourceAccessor")}},
+             "iap.tunnelInstances.accessViaIAP": bind_project(deploy_sa, "roles/iap.tunnelResourceAccessor"),
+             "compute.projects.get": bind_project(deploy_sa, "roles/compute.viewer")}},
         {"id": "deploy-vm", "identity": "deploy", "api": "compute", "method": "POST", "after_vm": True,
          "path": f"/compute/v1/projects/{project}/zones/{zone}/instances/{vm}/testIamPermissions",
          "title": f"Deploy account can log in to the VM ({vm}, {zone})",

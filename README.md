@@ -224,7 +224,7 @@ and the `preflight` workflow checks the result.
    The check that the deploy account can log in to the VM is skipped here, because the **vm** stage creates the VM next.
 6. The **vm** and **deploy** stages follow in the same run.
 
-Preflight checks: the deploy account (IAP tunnel, logging in to the VM, using the VM's service account
+Preflight checks: the deploy account (IAP tunnel, reading the project, logging in to the VM, using the VM's service account
 if you set one) and, when a VM stage follows (`vm_stage`), the infra account (creating the VM, disks and firewall rule, the
 state bucket, using the VM's service account). The permission lists come from memory of what Terraform and `gcloud compute ssh`
 use and have not been run against a real project: if a real run needs another permission, add it to `render.py`

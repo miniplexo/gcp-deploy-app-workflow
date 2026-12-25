@@ -411,12 +411,12 @@ cp -r "$PF" "$T/pf5"; sed -i 's/^GCP_PROJECT_NUMBER=.*/GCP_PROJECT_NUMBER=my-pro
 refuse "derived: the number must be digits (a project id is not accepted)" "${DER[@]}" --instance "$T/pf5"
 # the runner, against a local stand-in for the Google APIs
 cat >"$T/grants-ok.json" <<'EOT'
-{"grants": {"/v1/projects/my-proj-123:testIamPermissions": ["iap.tunnelInstances.accessViaIAP","compute.instances.create","compute.disks.create","compute.firewalls.create"],
+{"grants": {"/v1/projects/my-proj-123:testIamPermissions": ["iap.tunnelInstances.accessViaIAP","compute.projects.get","compute.instances.create","compute.disks.create","compute.firewalls.create"],
             "/instances/vault-1/testIamPermissions": ["compute.instances.get","compute.instances.osAdminLogin"],
             "/storage/v1/b/my-proj-123-tfstate/": ["storage.objects.get","storage.objects.list","storage.objects.create","storage.objects.delete"]}}
 EOT
 cat >"$T/grants-bad.json" <<'EOT'
-{"grants": {"/v1/projects/my-proj-123:testIamPermissions": ["compute.instances.create"],
+{"grants": {"/v1/projects/my-proj-123:testIamPermissions": ["compute.projects.get","compute.instances.create"],
             "/instances/vault-1/testIamPermissions": 404,
             "/storage/v1/b/my-proj-123-tfstate/": 403}}
 EOT
@@ -432,7 +432,9 @@ RUN bad deploy >"$T/pf-bad-deploy.md" 2>&1
 check "runner names the missing permission" grep -q 'missing `iap.tunnelInstances.accessViaIAP`' "$T/pf-bad-deploy.md"
 check "runner prints the fix with real values" grep -q 'roles/iap.tunnelResourceAccessor --condition=None' "$T/pf-bad-deploy.md"
 check "runner: missing VM is explained" grep -q 'VM vault-1 does not exist in my-proj-123/europe-west1-b' "$T/pf-bad-deploy.md"
-check "access checks no longer ask for compute.projects.get" test "$(grep -c 'compute.projects.get' "$T/pf2.json" "$T/pf-bad-deploy.md" | awk -F: '{n+=$2} END{print n+0}')" = 0
+check "access checks ask for compute.projects.get (a real deploy needs it)" grep -q 'compute.projects.get' "$T/pf2.json"
+check "the setup grants the deploy account roles/compute.viewer" grep -q 'run gcloud projects add-iam-policy-binding "\$PROJECT" --member serviceAccount:vault-1-deploy@my-proj-123.iam.gserviceaccount.com --role roles/compute.viewer' "$T/setup.sh"
+check "every permission the deploy checks ask for is granted by the setup" bash -c "python3 -I '$SHARED/scripts/render.py' --instance '$PF' --repo acme/my-apps --preflight-checks | python3 -c 'import json,sys;[print(f) for c in json.load(sys.stdin)[\"checks\"] if c[\"id\"]==\"deploy-project\" for f in c[\"permissions\"].values()]' | grep -o 'roles/[A-Za-z.0-9]*' | sort -u | while read r; do grep -q -- \"--role \$r\" '$T/setup.sh' || exit 1; done"
 RUN bad deploy --before-vm >"$T/pf-bv.md" 2>&1 || true
 check  "runner --before-vm: VM check is skipped, not failed" grep -q 'checked by the deploy itself, after the VM stage' "$T/pf-bv.md"
 check  "runner --before-vm: VM missing message is absent" test "$(grep -c 'does not exist in my-proj-123' "$T/pf-bv.md")" = 0

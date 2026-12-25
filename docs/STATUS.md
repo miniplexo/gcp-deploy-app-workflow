@@ -27,9 +27,9 @@ Where the project stands. Update it in the same change as the work. Last updated
 - **Exact IAM roles and permission lists** in the setup script and the preflight (written from memory): infra uses
   `roles/compute.instanceAdmin.v1`, `roles/compute.securityAdmin` and bucket `roles/storage.objectUser`; deploy uses
   `roles/iap.tunnelResourceAccessor` plus the OS Login role on the VM.
-  Reported on a real project: the deploy account failed the access check for `compute.projects.get` (the setup never granted it). The
-  check was removed rather than the grant added, because nothing shows the deploy needs it. **Open:** if the first real SSH deploy fails on
-  it (gcloud reading project metadata for OS Login), add it back to the check and grant it in the setup.
+  Confirmed on a real project: `gcloud compute ssh` fails without `compute.projects.get` for the deploy account, so the setup grants
+  `roles/compute.viewer` (read-only on Compute) and Check Access asks for the permission. A custom role holding only that permission
+  would be tighter but is more machinery; other project reads may still turn up the same way.
 - Docker Compose reading `$`-doubled values from the rendered `.env`, the `docker compose ps --format` call on the
   Compose version in use, and the profile's fail2ban / cloudflared files running for real.
 - The vault profile's compose file is **not in the repo yet** (the profile has its supporting files only).
