@@ -27,7 +27,7 @@ The instance repo has five small workflow files. Each step is a workflow you can
 | Workflow | What it does | Runs on |
 |---|---|---|
 | **Provision Everything** | the default: runs 2, 3 and 4 in order; if access is not ready it fails and runs 1 to print the commands | push to `main`, manual (inputs: `app`, `adopt`) |
-| **1. Print Setup Instructions** | prints the Google commands and the complete `gcp.env`; needs no Google access; if `gcp.env` or `common.env` has a problem it fails and the run summary shows the cause | manual |
+| **1. Print Setup Instructions** | prints the Google commands and the complete `gcp.env`; needs no Google access; if `gcp.env` or `common.env` has a problem it fails and the run summary shows the cause (the other workflows do the same for problems in `gcp.env`, `common.env` and the apps) | manual |
 | **2. Check Access** | read-only: asks Google which permissions each account has, lists what is missing with the fix commands | manual |
 | **3. Provision VM** | Terraform: creates the VM if it is missing, applies changed VM settings (disk size, machine type, image), otherwise does nothing; the plan is printed first | manual |
 | **4. Deploy Apps** | every app one after the other, or the one you name; no access check or VM step, so it is the quick redeploy | manual |
@@ -75,7 +75,7 @@ apps/<app>/app.env            values of that app
 apps/<app>/files/...          optional: extra files, or replacements of profile files
 .github/workflows/*.yml          the callers: provision-everything, setup, check-access, provision-vm, deploy-apps (see examples/instance-repo/)
 ```
-The Google settings (`GCP_PROJECT`, `GCP_PROJECT_NUMBER`, `GCP_ZONE`, optionally `TF_STATE_BUCKET`, blank by default, and `VM_SERVICE_ACCOUNT`) are not secrets and live in `gcp.env`, the only file that may hold them. Everything else (the Workload Identity provider, the deploy, infra and VM accounts, the state bucket and prefix) is **derived** by the pipeline from those, `VM_NAME` and the repository name, so there is nothing to type and nothing to get wrong. See *Setting up a Google project* below.
+The Google settings (`GCP_PROJECT`, `GCP_PROJECT_NUMBER`, `GCP_ZONE`, optionally `TF_STATE_BUCKET` and `VM_SERVICE_ACCOUNT`) are not secrets and live in `gcp.env`, the only file that may hold them. Everything else (the Workload Identity provider, the deploy, infra and VM accounts, the state bucket and prefix) is **derived** by the pipeline from those, `VM_NAME` and the repository name, so there is nothing to type and nothing to get wrong. See *Setting up a Google project* below.
 Secrets: whatever the apps reference as `${secrets.NAME}`, stored as GitHub secrets of the instance repo.
 **Two ways secrets reach the shared workflow, always merged:** the secrets passed with `secrets: inherit` (works inside one
 organization or enterprise) and the optional `ADDITIONAL_SECRETS_JSON` input, a JSON object of `{"NAME": "value"}`.
@@ -224,7 +224,7 @@ and the `preflight` workflow checks the result.
    The check that the deploy account can log in to the VM is skipped here, because the **vm** stage creates the VM next.
 6. The **vm** and **deploy** stages follow in the same run.
 
-Preflight checks: the deploy account (IAP tunnel, reading the project, logging in to the VM, using the VM's service account
+Preflight checks: the deploy account (IAP tunnel, logging in to the VM, using the VM's service account
 if you set one) and, when a VM stage follows (`vm_stage`), the infra account (creating the VM, disks and firewall rule, the
 state bucket, using the VM's service account). The permission lists come from memory of what Terraform and `gcloud compute ssh`
 use and have not been run against a real project: if a real run needs another permission, add it to `render.py`

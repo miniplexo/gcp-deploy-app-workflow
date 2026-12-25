@@ -41,9 +41,11 @@ jobs:
         id: s
         run: |
           set -euo pipefail
+          err="$RUNNER_TEMP/read.err"; : > "$err"
+          trap 'bash shared/scripts/step-errors.sh "$?" "The access check could not start: gcp.env or common.env needs a fix" "$err"' EXIT
           # every account, the provider and the bucket are derived from gcp.env, VM_NAME and this repository
           flag=""; [ "${{ inputs.vm_stage }}" = true ] && flag="--vm-stage"
-          python3 -I shared/scripts/render.py --instance instance --repo "$GITHUB_REPOSITORY" --preflight-checks $flag > "$RUNNER_TEMP/checks.json"
+          python3 -I shared/scripts/render.py --instance instance --repo "$GITHUB_REPOSITORY" --preflight-checks $flag > "$RUNNER_TEMP/checks.json" 2>> "$err"
           jq -r '.settings | to_entries[] | "\(.key)=\(.value)"' "$RUNNER_TEMP/checks.json" >> "$GITHUB_OUTPUT"
           echo "### Preflight" >> "$GITHUB_STEP_SUMMARY"
           echo "gcp.env and common.env are valid. Next: what each account is allowed to do." >> "$GITHUB_STEP_SUMMARY"

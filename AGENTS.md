@@ -16,6 +16,7 @@ The goal is that many people can deploy apps like these easily, including first-
 ```
 scripts/render.py          renders an app into a bundle; also --get, --tfvars, --gcp-setup, --preflight-checks (Python 3, stdlib only)
 scripts/preflight-run.py   runs one identity's access checks against Google (testIamPermissions)
+scripts/step-errors.sh     workflow helper: puts a failed step's cause into the run summary
 scripts/apply-config.sh    validates a bundle and writes it into the app's folder on the VM
 profiles/<name>/           shared sources for a kind of app: files/, defaults.env, modes, value-rules
 terraform/                 the VM layer (root + modules/vm), GCS state backend
@@ -44,7 +45,7 @@ docs/                      DESIGN.md, STATUS.md, INSTANCE-REPO.md
   (`VM_SERVICE_ACCOUNT`). Deploy and infra use separate Google identities.
 - **Secrets are never printed.** Show secret names only. Tokens are masked and never echoed. `render.py` runs with `--mask`.
 - **Google settings live only in `gcp.env`** and are refused anywhere else, and only what cannot be worked out is in it:
-  `GCP_PROJECT`, `GCP_PROJECT_NUMBER`, `GCP_ZONE`, optional `VM_SERVICE_ACCOUNT`, optional `TF_STATE_BUCKET` (blank = derived
+  `GCP_PROJECT`, `GCP_PROJECT_NUMBER`, `GCP_ZONE`, optional `VM_SERVICE_ACCOUNT`, optional `TF_STATE_BUCKET` (absent = derived
   `<project>-tfstate`; a value is the override, never created by the setup). **Derive, never read, anything else derivable**
   (provider, deploy/infra/VM accounts, state prefix): only `derive_names()` in `render.py` computes them, and the
   setup script, workflows, access checks and Terraform all use it. Do not add other overrides or new "typed" names; the owner decided
@@ -53,6 +54,8 @@ docs/                      DESIGN.md, STATUS.md, INSTANCE-REPO.md
 - **Names starting with `AUTOVAR_` are reserved** for values the tool writes into each app's `.env`; refuse them anywhere else.
 - **`apps/<app>/` is replaced on every deploy; `data/<app>/` and `logs/<app>/` are never written or cleaned by the deploy.**
   Cross-app folder references are allowed on purpose.
+- **Failure causes go into the run summary, not only the log.** Every workflow step that calls `render.py` collects its stderr in
+  a file and reports through `scripts/step-errors.sh` from an EXIT trap (copy the pattern from `validate.yml`); a test fails if a step lacks it.
 - **Errors name the thing, the cause and the next action.** The generated setup script runs every change through `run`, which on
   failure prints the step, the exact command, Google's own error text and a plain explanation (`hint`). New commands in it must
   use `run`, and each new explanation needs a test (`hintcase` in `tests/run.sh`).

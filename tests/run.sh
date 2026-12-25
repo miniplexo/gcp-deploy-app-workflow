@@ -353,8 +353,9 @@ check "setup creates nothing after a wrong number" test "$(grep -c 'iam service-
 refuse "setup needs --repo"    "${RENDER[@]}" --instance "$GS" --gcp-setup
 refuse "setup bad --repo"      "${RENDER[@]}" --instance "$GS" --gcp-setup --repo 'a b;c'
 refuse "setup needs project"   "${RENDER[@]}" --instance "$FIX" --gcp-setup --repo acme/my-apps
-# --- TF_STATE_BUCKET: blank (or absent) = derived <project>-tfstate; a value is the override and is never created by the setup
-check "setup (default): the printed gcp.env has a blank TF_STATE_BUCKET line" grep -q '^TF_STATE_BUCKET=$' "$T/vmsa-off/gcp.env"
+# --- TF_STATE_BUCKET: absent (or, tolerated, blank) = derived <project>-tfstate; a value is the override and is never created by the setup
+check "setup (default): the printed gcp.env shows the derived bucket commented out" grep -q '^#TF_STATE_BUCKET=my-proj-123-tfstate$' "$T/vmsa-off/gcp.env"
+check "setup (default): no live TF_STATE_BUCKET line" test "$(grep -c '^TF_STATE_BUCKET=' "$T/vmsa-off/gcp.env")" = 0
 check "setup (default): the script creates the derived bucket" grep -q 'run gcloud storage buckets create gs://my-proj-123-tfstate' "$T/setup.sh"
 mkdir -p "$T/bk"; cp -r "$GS" "$T/bk/blank"; echo 'TF_STATE_BUCKET=' >>"$T/bk/blank/gcp.env"
 cp -r "$GS" "$T/bk/own"; echo 'TF_STATE_BUCKET=team-state-bucket' >>"$T/bk/own/gcp.env"
@@ -410,12 +411,12 @@ cp -r "$PF" "$T/pf5"; sed -i 's/^GCP_PROJECT_NUMBER=.*/GCP_PROJECT_NUMBER=my-pro
 refuse "derived: the number must be digits (a project id is not accepted)" "${DER[@]}" --instance "$T/pf5"
 # the runner, against a local stand-in for the Google APIs
 cat >"$T/grants-ok.json" <<'EOT'
-{"grants": {"/v1/projects/my-proj-123:testIamPermissions": ["iap.tunnelInstances.accessViaIAP","compute.projects.get","compute.instances.create","compute.disks.create","compute.firewalls.create"],
+{"grants": {"/v1/projects/my-proj-123:testIamPermissions": ["iap.tunnelInstances.accessViaIAP","compute.instances.create","compute.disks.create","compute.firewalls.create"],
             "/instances/vault-1/testIamPermissions": ["compute.instances.get","compute.instances.osAdminLogin"],
             "/storage/v1/b/my-proj-123-tfstate/": ["storage.objects.get","storage.objects.list","storage.objects.create","storage.objects.delete"]}}
 EOT
 cat >"$T/grants-bad.json" <<'EOT'
-{"grants": {"/v1/projects/my-proj-123:testIamPermissions": ["compute.projects.get","compute.instances.create"],
+{"grants": {"/v1/projects/my-proj-123:testIamPermissions": ["compute.instances.create"],
             "/instances/vault-1/testIamPermissions": 404,
             "/storage/v1/b/my-proj-123-tfstate/": 403}}
 EOT
@@ -431,11 +432,12 @@ RUN bad deploy >"$T/pf-bad-deploy.md" 2>&1
 check "runner names the missing permission" grep -q 'missing `iap.tunnelInstances.accessViaIAP`' "$T/pf-bad-deploy.md"
 check "runner prints the fix with real values" grep -q 'roles/iap.tunnelResourceAccessor --condition=None' "$T/pf-bad-deploy.md"
 check "runner: missing VM is explained" grep -q 'VM vault-1 does not exist in my-proj-123/europe-west1-b' "$T/pf-bad-deploy.md"
-check "runner: granted permission is not reported" test "$(grep -c 'compute.projects.get`' "$T/pf-bad-deploy.md")" = 0
+check "access checks no longer ask for compute.projects.get" test "$(grep -c 'compute.projects.get' "$T/pf2.json" "$T/pf-bad-deploy.md" | awk -F: '{n+=$2} END{print n+0}')" = 0
 RUN bad deploy --before-vm >"$T/pf-bv.md" 2>&1 || true
 check  "runner --before-vm: VM check is skipped, not failed" grep -q 'checked by the deploy itself, after the VM stage' "$T/pf-bv.md"
 check  "runner --before-vm: VM missing message is absent" test "$(grep -c 'does not exist in my-proj-123' "$T/pf-bv.md")" = 0
 RUN bad infra >"$T/pf-bad-infra.md" 2>&1
+check "runner: a granted permission is not reported" test "$(grep -c 'compute.instances.create`' "$T/pf-bad-infra.md")" = 0
 check "runner: API error is shown" grep -q 'HTTP 403 mock error 403' "$T/pf-bad-infra.md"
 refuse "runner: empty token" env -u GCP_TOKEN PREFLIGHT_API_BASE="http://127.0.0.1:1" python3 -I "$SHARED/scripts/preflight-run.py" --checks "$T/pf2.json" --identity deploy
 check "runner never prints the token" test "$(cat "$T"/pf-bad-*.md | grep -c 'test-token')" = 0
@@ -468,6 +470,55 @@ run_setup_step ok "$T/ssok"
 check "setup step succeeds on a good gcp.env"               test "$(cat "$T/ss-ok/rc")" = 0
 check "setup step prints the script into the summary"       grep -q 'Google Cloud setup for `acme/my-apps`' "$T/ss-ok/summary.md"
 check "setup step: no failure text on success"              test "$(grep -c 'could not be printed' "$T/ss-ok/summary.md")" = 0
+# --- failure causes reach the run summary: the helper, then the real shell of every workflow step that calls render.py
+SE="$SHARED/scripts/step-errors.sh"
+printf '::error::GCP_PROJECT is still __FILL_ME__\nerror: second problem\n' >"$T/se.err"
+: >"$T/se.sum"; GITHUB_STEP_SUMMARY="$T/se.sum" bash "$SE" 1 "Title X" "$T/se.err" >"$T/se.out" 2>&1
+check "step-errors: a failure puts the title and the causes into the summary" test "$(grep -c 'Title X\|GCP_PROJECT is still __FILL_ME__\|second problem' "$T/se.sum")" = 3
+check "step-errors: the summary has no annotation prefix"                   test "$(grep -c '::error::\|^error: ' "$T/se.sum")" = 0
+check "step-errors: the log still shows the causes"                         grep -q 'second problem' "$T/se.out"
+: >"$T/se.sum"; GITHUB_STEP_SUMMARY="$T/se.sum" bash "$SE" 0 "Title X" "$T/se.err" >"$T/se.out" 2>&1
+check "step-errors: success writes nothing to the summary"                   test ! -s "$T/se.sum"
+check "step-errors: success still shows warnings in the log"                 grep -q 'second problem' "$T/se.out"
+: >"$T/se.sum"; : >"$T/se.empty"; GITHUB_STEP_SUMMARY="$T/se.sum" bash "$SE" 1 "Title X" "$T/se.empty" >/dev/null 2>&1
+check "step-errors: a failure with no captured message says to see the log"  grep -q 'No message was captured' "$T/se.sum"
+check "step-errors: never changes the step's exit status"                    bash "$SE" 1 "T" "$T/se.empty"
+step_shell() { # step_shell WORKFLOW "step name prefix" > script: the run: text of one step
+  python3 -c "import yaml,sys;d=yaml.safe_load(open(sys.argv[1]));print([s for j in d['jobs'].values() for s in j['steps'] if s.get('name','').startswith(sys.argv[2])][0]['run'])" "$SHARED/.github/workflows/$1.yml" "$2" | sed 's/\${{ inputs.vm_stage }}/false/'
+}
+run_step() { # run_step NAME WORKFLOW "step name prefix" INSTANCE [VAR=value ...]: rc in $T/st-NAME/rc, summary.md, out.txt, output.txt
+  local n="$1" wf="$2" sn="$3" inst="$4"; shift 4; local d="$T/st-$n"; mkdir -p "$d/rt"; ln -sfn "$inst" "$d/instance"; ln -sfn "$SHARED" "$d/shared"; : >"$d/summary.md"; : >"$d/output.txt"
+  step_shell "$wf" "$sn" >"$d/step.sh"
+  (cd "$d" && env GITHUB_ACTIONS=true GITHUB_REPOSITORY=acme/my-apps REPO=acme/my-apps WITH_INFRA=true RUNNER_TEMP="$d/rt" GITHUB_STEP_SUMMARY="$d/summary.md" GITHUB_OUTPUT="$d/output.txt" "$@" bash "$d/step.sh" >"$d/out.txt" 2>&1); echo $? >"$d/rc"
+}
+cp -r "$FIX" "$T/stbad"; printf 'GCP_PROJECT=my-proj-123\n' >>"$T/stbad/gcp.env"   # no GCP_PROJECT_NUMBER
+cp -r "$FIX" "$T/stok";  printf 'GCP_PROJECT=my-proj-123\nGCP_PROJECT_NUMBER=123456789012\n' >>"$T/stok/gcp.env"
+run_step pf-bad preflight "Read gcp.env" "$T/stbad"
+check "access check: a config problem fails the step"              test "$(cat "$T/st-pf-bad/rc")" != 0
+check "access check: the summary says what to fix"                 grep -q 'The access check could not start' "$T/st-pf-bad/summary.md"
+check "access check: the summary has the cause"                    grep -q 'GCP_PROJECT_NUMBER is missing in gcp.env' "$T/st-pf-bad/summary.md"
+run_step pf-ok preflight "Read gcp.env" "$T/stok"
+check "access check: a good config passes"                         test "$(cat "$T/st-pf-ok/rc")" = 0
+check "access check: a good config writes no failure heading"      test "$(grep -c 'could not start' "$T/st-pf-ok/summary.md")" = 0
+run_step vm-bad deploy "Read the VM settings" "$T/stbad" APP=vaultwarden
+check "deploy: a settings problem reaches the summary"             grep -q 'GCP_PROJECT_NUMBER is missing in gcp.env' "$T/st-vm-bad/summary.md"
+run_step vm-ok deploy "Read the VM settings" "$T/stok" APP=vaultwarden
+check "deploy: good settings pass"                                 test "$(cat "$T/st-vm-ok/rc")" = 0
+check "deploy: the derived provider is an output"                  grep -q '^wif=projects/123456789012/locations/global/workloadIdentityPools/github/providers/acme-my-apps$' "$T/st-vm-ok/output.txt"
+run_step rd-bad deploy "Render the bundle" "$T/stok" APP=vaultwarden INHERITED='{}' ADDITIONAL=''
+check "deploy: a render problem (missing secrets) fails the step"  test "$(cat "$T/st-rd-bad/rc")" != 0
+check "deploy: the render problem reaches the summary"             grep -q 'This app could not be rendered' "$T/st-rd-bad/summary.md"
+run_step in-bad infra "Validate VM settings" "$FIX"
+check "infra: a VM settings problem reaches the summary"           grep -q 'The VM settings need a fix' "$T/st-in-bad/summary.md"
+cp -r "$FIX" "$T/stbadapp"; mkdir -p "$T/stbadapp/apps/broken"; printf 'profile: no-such-profile\n' >"$T/stbadapp/apps/broken/app.yaml"
+run_step val-bad validate "Render every app" "$T/stbadapp"
+check "validate: a broken app reaches the summary"                 grep -q 'An app or setting in this repository needs a fix' "$T/st-val-bad/summary.md"
+run_step val-ok validate "Render every app" "$FIX"
+check "validate: a good repository passes"                         test "$(cat "$T/st-val-ok/rc")" = 0
+check "every workflow step that calls render.py reports its failure to the summary" python3 -c "
+import yaml,glob,sys
+bad=[(f,s.get('name')) for f in glob.glob('$SHARED/.github/workflows/*.yml') for j in yaml.safe_load(open(f))['jobs'].values() for s in j['steps'] if 'render.py' in s.get('run','') and 'step-errors.sh' not in s['run']]
+print(bad); sys.exit(1 if bad else 0)"
 check "setup.yml turns with_infra into the --no-infra flag in the shell" grep -q 'flag="--no-infra"' "$SHARED/.github/workflows/setup.yml"
 
 # ---------------- AUTOVAR_ variables, data and logs folders ----------------

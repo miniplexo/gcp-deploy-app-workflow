@@ -49,11 +49,13 @@ jobs:
         id: vars
         run: |
           set -euo pipefail
-          python3 shared/scripts/render.py --instance instance --tfvars > "$RUNNER_TEMP/vm.tfvars.json"
-            # assign first: a failure inside echo "$(...)" would not stop the step
+          err="$RUNNER_TEMP/vars.err"; : > "$err"
+          trap 'bash shared/scripts/step-errors.sh "$?" "The VM settings need a fix" "$err"' EXIT
+          python3 shared/scripts/render.py --instance instance --tfvars > "$RUNNER_TEMP/vm.tfvars.json" 2>> "$err"
+          # assign first: a failure inside echo "$(...)" would not stop the step
           project="$(jq -er .project "$RUNNER_TEMP/vm.tfvars.json")"
           # the provider, the infra account and the state location are derived, never typed
-          names="$(python3 shared/scripts/render.py --instance instance --repo "$GITHUB_REPOSITORY" --derived)"
+          names="$(python3 shared/scripts/render.py --instance instance --repo "$GITHUB_REPOSITORY" --derived 2>> "$err")"
           wif="$(jq -er .wif <<<"$names")"; sa="$(jq -er .infra_sa <<<"$names")"
           bucket="$(jq -er .bucket <<<"$names")"; prefix="$(jq -er .prefix <<<"$names")"
           { echo "project=$project"; echo "wif=$wif"; echo "sa=$sa"; echo "bucket=$bucket"; echo "prefix=$prefix"; } >> "$GITHUB_OUTPUT"

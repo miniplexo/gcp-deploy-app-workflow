@@ -41,16 +41,8 @@ jobs:
           set -euo pipefail
           # (the shell decides; an expression like "a and empty-string or b" always yields b because an empty string is falsy)
           flag=""; [ "$WITH_INFRA" = true ] || flag="--no-infra"
-          # A problem in gcp.env or common.env stops here: put the cause in the run summary, not only in the log annotations.
-          if ! python3 -I shared/scripts/render.py --instance instance --gcp-setup --repo "$REPO" $flag > "$RUNNER_TEMP/setup.md" 2> "$RUNNER_TEMP/setup.err"; then
-            {
-              echo "### The setup instructions could not be printed"
-              echo "Fix the following in \`gcp.env\` or \`common.env\`, then run **1. Print Setup Instructions** again:"
-              echo '```'
-              sed -E 's/^(::error::|::warning::|error: |warning: )//' "$RUNNER_TEMP/setup.err"
-              echo '```'
-            } >> "$GITHUB_STEP_SUMMARY"
-            cat "$RUNNER_TEMP/setup.err"
-            exit 1
-          fi
+          # A problem in gcp.env or common.env stops here: its cause goes into the run summary, not only the log annotations.
+          err="$RUNNER_TEMP/setup.err"; : > "$err"
+          trap 'bash shared/scripts/step-errors.sh "$?" "The setup instructions could not be printed" "$err"' EXIT
+          python3 -I shared/scripts/render.py --instance instance --gcp-setup --repo "$REPO" $flag > "$RUNNER_TEMP/setup.md" 2>> "$err"
           cat "$RUNNER_TEMP/setup.md" >> "$GITHUB_STEP_SUMMARY"

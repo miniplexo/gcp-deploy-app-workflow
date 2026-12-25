@@ -31,4 +31,8 @@ jobs:
           path: shared
           persist-credentials: false
       - name: Render every app (dry run, no secrets)
-        run: python3 -I shared/scripts/render.py --instance instance --all --dry-run
+        run: |
+          set -euo pipefail
+          err="$RUNNER_TEMP/validate.err"; : > "$err"
+          trap 'bash shared/scripts/step-errors.sh "$?" "An app or setting in this repository needs a fix" "$err"' EXIT
+          python3 -I shared/scripts/render.py --instance instance --all --dry-run 2>> "$err"

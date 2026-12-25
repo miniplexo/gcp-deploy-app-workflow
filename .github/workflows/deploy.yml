@@ -65,12 +65,14 @@ jobs:
           APP: "${{ inputs.app }}"
         run: |
           set -euo pipefail
-          get() { python3 -I shared/scripts/render.py --instance instance --app "$APP" --get "$1"; }
+          err="$RUNNER_TEMP/vm.err"; : > "$err"
+          trap 'bash shared/scripts/step-errors.sh "$?" "The settings for this app need a fix" "$err"' EXIT
+          get() { python3 -I shared/scripts/render.py --instance instance --app "$APP" --get "$1" 2>> "$err"; }
           # assign first: a failure inside echo "$(...)" would not stop the step
           vm="$(get VM_NAME)"; zone="$(get GCP_ZONE)"; root="$(get APPS_ROOT)"
           data="$(get DATA_ROOT)"; logs="$(get LOGS_ROOT)"
           # the Workload Identity provider and the deploy account are derived, never typed
-          names="$(python3 -I shared/scripts/render.py --instance instance --repo "$GITHUB_REPOSITORY" --derived)"
+          names="$(python3 -I shared/scripts/render.py --instance instance --repo "$GITHUB_REPOSITORY" --derived 2>> "$err")"
           wif="$(jq -er .wif <<<"$names")"; sa="$(jq -er .deploy_sa <<<"$names")"
           { echo "vm=$vm"; echo "zone=$zone"; echo "root=$root"; echo "data=$data"; echo "logs=$logs"; echo "wif=$wif"; echo "sa=$sa"; } >> "$GITHUB_OUTPUT"
 
@@ -102,7 +104,9 @@ jobs:
           ALL_SECRETS="$(jq -cn --argjson a "$INHERITED" --argjson b "$ADDITIONAL" \
             '($a | del(.github_token, .ADDITIONAL_SECRETS_JSON)) + $b')"
           export ALL_SECRETS
-          python3 -I shared/scripts/render.py --instance instance --app "$APP" --out "$RUNNER_TEMP/bundle" --mask
+          err="$RUNNER_TEMP/render.err"; : > "$err"
+          trap 'bash shared/scripts/step-errors.sh "$?" "This app could not be rendered" "$err"' EXIT
+          python3 -I shared/scripts/render.py --instance instance --app "$APP" --out "$RUNNER_TEMP/bundle" --mask 2>> "$err"
 
       - uses: google-github-actions/auth@v3
         with:

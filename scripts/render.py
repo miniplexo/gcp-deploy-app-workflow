@@ -663,7 +663,7 @@ def derive_names(r, project, vm, repo=None, number=None):
             r.err(f"VM_NAME {vm!r} is too long: the account name {ident!r} must be 6-30 characters, so VM_NAME may have at most 23 characters")
             return None
         names[f"{kind}_sa"] = ident + suffix
-    own = None  # blank (or absent) = derived; a value is the override
+    own = None  # absent (or, tolerated, blank) = derived; a value is the override
     if "TF_STATE_BUCKET" in r.raw and r.get_value("TF_STATE_BUCKET")[0] != "":
         own = r._checked("TF_STATE_BUCKET", None)
         if own is None:
@@ -906,8 +906,9 @@ def gcp_setup(r, repo, with_infra=True):
     add(f"GCP_ZONE={zone}")
     add("GCP_PROJECT_NUMBER=$NUMBER")
     if infra_sa:
-        add("# TF_STATE_BUCKET: blank = gs://<project>-tfstate (created by this script); a bucket name here is used as written and never created.")
-        add(f"TF_STATE_BUCKET={bucket if own_bucket else ''}")
+        add("# TF_STATE_BUCKET: left commented, the state bucket is gs://<project>-tfstate (created by this script). Uncomment and set a name to use")
+        add("# a bucket you already have instead: it is used as written and never created or changed here.")
+        add(f"{'' if own_bucket else '#'}TF_STATE_BUCKET={bucket}")
     add("# VM_SERVICE_ACCOUNT is set only when the VM runs as a service account (run this script with CREATE_VM_SA=true).")
     add("$VM_SA_LINE")
     add("EOF")
@@ -920,7 +921,7 @@ def gcp_setup(r, repo, with_infra=True):
     out = [
         f"## Google Cloud setup for `{repo}`",
         "",
-        f"Project `{project}`, zone `{zone}`, VM `{vm}`. The accounts, the Workload Identity provider and the state bucket are derived from these, the VM name and the repository. {' Leave `TF_STATE_BUCKET` blank, or put a bucket you already have there.' if with_infra else ''}",
+        f"Project `{project}`, zone `{zone}`, VM `{vm}`. The accounts, the Workload Identity provider and the state bucket are derived from these, the VM name and the repository. {' Leave `TF_STATE_BUCKET` out, or set a bucket you already have.' if with_infra else ''}",
         "",
         "Run everything below as **one script file** in [Google Cloud Shell](https://shell.cloud.google.com/), with that project selected:",
         "",
@@ -965,10 +966,11 @@ def preflight_checks(r, repo, vm_stage=False):
     checks = [
         {"id": "deploy-project", "identity": "deploy", "api": "crm", "method": "POST",
          "path": f"/v1/projects/{project}:testIamPermissions",
-         "title": f"Deploy account can use IAP and read the project ({project})",
+         "title": f"Deploy account can use the IAP tunnel ({project})",
+         # Only what the setup grants. compute.projects.get (project metadata, for OS Login) was checked before and removed: nothing
+         # shows the deploy needs it, so it is not required or granted. If a real deploy fails on it, add it back AND grant it in the setup.
          "permissions": {
-             "iap.tunnelInstances.accessViaIAP": bind_project(deploy_sa, "roles/iap.tunnelResourceAccessor"),
-             "compute.projects.get": bind_project(deploy_sa, "roles/compute.viewer") + "   # read-only; skip if another role already gives compute.projects.get"}},
+             "iap.tunnelInstances.accessViaIAP": bind_project(deploy_sa, "roles/iap.tunnelResourceAccessor")}},
         {"id": "deploy-vm", "identity": "deploy", "api": "compute", "method": "POST", "after_vm": True,
          "path": f"/compute/v1/projects/{project}/zones/{zone}/instances/{vm}/testIamPermissions",
          "title": f"Deploy account can log in to the VM ({vm}, {zone})",
