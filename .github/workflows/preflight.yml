@@ -1,4 +1,4 @@
-# Reusable workflow: check that the Google access described in gcp.env actually works, and say what is missing.
+# Reusable workflow: check that the Google access this repository needs (names derived from gcp.env) actually works, and say what is missing.
 # It changes nothing: for each account it asks Google which permissions the account has (testIamPermissions).
 # If an account cannot even sign in, the checks for it stop there and the run says why and what to run.
 name: preflight
@@ -14,7 +14,7 @@ on:
       vm_stage:
         type: boolean
         default: false
-        description: "a VM stage follows: require the infra settings and skip the checks that need the VM to exist"
+        description: "a VM stage follows: also check the VM-creation account and skip the checks that need the VM to exist"
 
 permissions:
   contents: read
@@ -41,14 +41,12 @@ jobs:
         id: s
         run: |
           set -euo pipefail
-          python3 -I shared/scripts/render.py --instance instance --preflight-checks > "$RUNNER_TEMP/checks.json"
+          # every account, the provider and the bucket are derived from gcp.env, VM_NAME and this repository
+          flag=""; [ "${{ inputs.vm_stage }}" = true ] && flag="--vm-stage"
+          python3 -I shared/scripts/render.py --instance instance --repo "$GITHUB_REPOSITORY" --preflight-checks $flag > "$RUNNER_TEMP/checks.json"
           jq -r '.settings | to_entries[] | "\(.key)=\(.value)"' "$RUNNER_TEMP/checks.json" >> "$GITHUB_OUTPUT"
-          if [ "${{ inputs.vm_stage }}" = true ] && [ "$(jq -r '.settings.has_infra' "$RUNNER_TEMP/checks.json")" != true ]; then
-            echo "::error::gcp.env has no infra settings (GCP_INFRA_WIF_PROVIDER, GCP_INFRA_SERVICE_ACCOUNT, TF_STATE_BUCKET, TF_STATE_PREFIX): run the setup commands, then commit the gcp.env it prints"
-            exit 1
-          fi
           echo "### Preflight" >> "$GITHUB_STEP_SUMMARY"
-          echo "The settings in gcp.env and common.env are valid. Next: what each account is allowed to do." >> "$GITHUB_STEP_SUMMARY"
+          echo "gcp.env and common.env are valid. Next: what each account is allowed to do." >> "$GITHUB_STEP_SUMMARY"
 
       # ---------- deploy account ----------
       - id: auth_deploy
@@ -75,6 +73,7 @@ jobs:
           IFS=/ read -r _ num _ _ _ pool _ <<<"$WIF"
           {
             echo "### The deploy account cannot sign in"
+            echo "Names derived for this run: account \`$SA\`, provider \`$WIF\`."
             echo "Google refused the sign-in as \`$SA\`. Either the Workload Identity pool or provider does not exist (or does not allow this repository), or the account may not be impersonated from here. Run the setup script (Setup workflow, then Cloud Shell) first. If you ran it, this command shows the binding it should have created:"
             echo '```bash'
             echo "gcloud iam service-accounts add-iam-policy-binding $SA --role roles/iam.workloadIdentityUser \\"
@@ -89,7 +88,7 @@ jobs:
           before=""; [ "${{ inputs.vm_stage }}" = true ] && before="--before-vm"
           python3 -I shared/scripts/preflight-run.py --checks "$RUNNER_TEMP/checks.json" --identity deploy $before >> "$GITHUB_STEP_SUMMARY"
 
-      # ---------- infra account (only if gcp.env has the infra settings) ----------
+      # ---------- infra account (only when a VM stage follows) ----------
       - id: auth_infra
         if: steps.s.outputs.has_infra == 'true'
         continue-on-error: true
@@ -114,6 +113,7 @@ jobs:
           IFS=/ read -r _ num _ _ _ pool _ <<<"$WIF"
           {
             echo "### The infra account cannot sign in"
+            echo "Names derived for this run: account \`$SA\`, provider \`$WIF\`."
             echo "Google refused the sign-in as \`$SA\`. Run the setup script first; if you did, this is the binding it should have created:"
             echo '```bash'
             echo "gcloud iam service-accounts add-iam-policy-binding $SA --role roles/iam.workloadIdentityUser \\"

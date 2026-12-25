@@ -1,5 +1,6 @@
-# Replace my-org/deploy and v1 with your shared repo and a tag or commit SHA (the SAME ref in `uses:` and `shared_ref`,
-# in every workflow file of this folder). Bump it through a reviewed pull request (e.g. Renovate).
+# Replace my-org/deploy with your shared repo. For now this follows its `main` branch (the SAME ref in `uses:` and `shared_ref`,
+# in every workflow file of this folder). Later, switch to a release tag or commit SHA (e.g. v1) so that a change to the shared
+# repo reaches you only through a reviewed pull request.
 name: "4. Deploy Apps"
 # Deploys the apps one after the other (all of them, or the one you name). No access check and no VM step: use it for quick redeploys.
 on:
@@ -50,11 +51,11 @@ jobs:
       max-parallel: 1 # one app after the other; they may share a VM
       matrix:
         app: "${{ fromJSON(needs.list.outputs.apps) }}"
-    uses: my-org/deploy/.github/workflows/deploy.yml@v1
+    uses: my-org/deploy/.github/workflows/deploy.yml@main
     with:
       app: ${{ matrix.app }}
       shared_repository: my-org/deploy
-      shared_ref: v1
+      shared_ref: main
       adopt: ${{ inputs.adopt || false }}
     # Run by hand, `secrets` holds this repository's secrets; called from "Provision Everything", it holds what that passed.
     # The shared workflow merges these with anything inherited. (Organizations can use `secrets: inherit` here instead.)

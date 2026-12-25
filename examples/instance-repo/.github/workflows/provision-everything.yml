@@ -1,5 +1,6 @@
-# Replace my-org/deploy and v1 with your shared repo and a tag or commit SHA (the SAME ref in `uses:` and `shared_ref`,
-# in every workflow file of this folder). Bump it through a reviewed pull request (e.g. Renovate).
+# Replace my-org/deploy with your shared repo. For now this follows its `main` branch (the SAME ref in `uses:` and `shared_ref`,
+# in every workflow file of this folder). Later, switch to a release tag or commit SHA (e.g. v1) so that a change to the shared
+# repo reaches you only through a reviewed pull request.
 name: Provision Everything
 # The default pipeline, in this order (each step is also a workflow you can run alone):
 #   2. Check Access   if the Google access is not ready the run FAILS and "1. Print Setup Instructions" prints the commands
@@ -27,10 +28,10 @@ permissions:
 jobs:
   validate:
     if: github.event_name == 'pull_request'
-    uses: my-org/deploy/.github/workflows/validate.yml@v1
+    uses: my-org/deploy/.github/workflows/validate.yml@main
     with:
       shared_repository: my-org/deploy
-      shared_ref: v1
+      shared_ref: main
 
   access:
     if: github.event_name != 'pull_request'

@@ -1,6 +1,6 @@
 # Reusable workflow: print the Google Cloud setup commands for the calling instance repo.
-# It needs NO Google access: it reads gcp.env and common.env, fills in the names you did not set by
-# convention, and writes a ready-to-paste Cloud Shell script (with your real values) to the run summary.
+# It needs NO Google access: it reads gcp.env and common.env, derives every account, provider and bucket name from
+# them and the repository name, and writes a ready-to-paste Cloud Shell script (with your real values) to the run summary.
 name: setup
 on:
   workflow_call:
@@ -41,5 +41,16 @@ jobs:
           set -euo pipefail
           # (the shell decides; an expression like "a and empty-string or b" always yields b because an empty string is falsy)
           flag=""; [ "$WITH_INFRA" = true ] || flag="--no-infra"
-          python3 -I shared/scripts/render.py --instance instance --gcp-setup --repo "$REPO" $flag > "$RUNNER_TEMP/setup.md"
+          # A problem in gcp.env or common.env stops here: put the cause in the run summary, not only in the log annotations.
+          if ! python3 -I shared/scripts/render.py --instance instance --gcp-setup --repo "$REPO" $flag > "$RUNNER_TEMP/setup.md" 2> "$RUNNER_TEMP/setup.err"; then
+            {
+              echo "### The setup instructions could not be printed"
+              echo "Fix the following in \`gcp.env\` or \`common.env\`, then run **1. Print Setup Instructions** again:"
+              echo '```'
+              sed -E 's/^(::error::|::warning::|error: |warning: )//' "$RUNNER_TEMP/setup.err"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            cat "$RUNNER_TEMP/setup.err"
+            exit 1
+          fi
           cat "$RUNNER_TEMP/setup.md" >> "$GITHUB_STEP_SUMMARY"

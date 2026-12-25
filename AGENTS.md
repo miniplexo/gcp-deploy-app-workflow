@@ -8,7 +8,7 @@ Instructions for any coding agent (or new maintainer) working in this repository
 
 A reusable, open-source way to deploy simple Docker Compose apps to one Google Cloud VM (Container-Optimized OS) from a
 GitHub repository. This **shared repo** holds scripts, profiles, reusable workflows and Terraform. One or more
-**instance repos** (private) hold only values and secrets and call this repo's workflows at a pinned tag.
+**instance repos** (private) hold only values and secrets and call this repo's workflows at a ref: `main` for now (owner's decision, Dec 2026), a release tag such as `v1` later.
 The goal is that many people can deploy apps like these easily, including first-time users.
 
 ## Layout
@@ -43,13 +43,20 @@ docs/                      DESIGN.md, STATUS.md, INSTANCE-REPO.md
   creates service accounts or changes project IAM. The VM has no service account unless the user names one
   (`VM_SERVICE_ACCOUNT`). Deploy and infra use separate Google identities.
 - **Secrets are never printed.** Show secret names only. Tokens are masked and never echoed. `render.py` runs with `--mask`.
-- **Google settings live only in `gcp.env`** (`GCP_*`, `TF_STATE_*`, `VM_SERVICE_ACCOUNT`) and are refused anywhere else.
-  Derive names by convention, but a value the user set there is kept exactly as written.
+- **Google settings live only in `gcp.env`** and are refused anywhere else, and only what cannot be worked out is in it:
+  `GCP_PROJECT`, `GCP_PROJECT_NUMBER`, `GCP_ZONE`, optional `VM_SERVICE_ACCOUNT`. **Derive, never read, anything derivable**
+  (provider, deploy/infra/VM accounts, state bucket and prefix): only `derive_names()` in `render.py` computes them, and the
+  setup script, workflows, access checks and Terraform all use it. Do not add overrides or new "typed" names; the owner decided
+  this in Dec 2026 (a typed value can be wrong, a computed one cannot). Workload Identity needs the project NUMBER (it rejects ids).
 - **Compose files are copied verbatim** (no placeholders processed). Docker Compose reads `${VAR}` from the rendered `.env`.
 - **Names starting with `AUTOVAR_` are reserved** for values the tool writes into each app's `.env`; refuse them anywhere else.
 - **`apps/<app>/` is replaced on every deploy; `data/<app>/` and `logs/<app>/` are never written or cleaned by the deploy.**
   Cross-app folder references are allowed on purpose.
-- **Pin third-party code** by tag or commit; no `curl | bash`; the shared repo is a supply chain, so instances pin it.
+- **Errors name the thing, the cause and the next action.** The generated setup script runs every change through `run`, which on
+  failure prints the step, the exact command, Google's own error text and a plain explanation (`hint`). New commands in it must
+  use `run`, and each new explanation needs a test (`hintcase` in `tests/run.sh`).
+- **Pin third-party code** by tag or commit; no `curl | bash`. The shared repo is a supply chain: instances follow `main` only temporarily
+  (the owner chose this for now); switching them back to a tag is on the to-do list in `docs/STATUS.md`.
 - **`render.py` is Python standard library only** unless the owner decides otherwise (PyYAML is an open question).
 
 ## How the owner likes to work
@@ -76,7 +83,15 @@ docs/                      DESIGN.md, STATUS.md, INSTANCE-REPO.md
 - Google returns "permission denied" (403) for a resource that does not exist and for one you may not see. Do not treat 403 as "missing".
 - `gcloud compute images describe-from-family cos-...` needs `--project cos-cloud`.
 - In `tests/run.sh`, `check "name" cmd >file` redirects `check`'s own output too, so a failure vanishes from the log.
+- In shell, `jq -r` prints `null` for a missing field and exits 0: use `jq -er` (or check for empty) so a missing field fails the step.
+- `gcloud ... describe >/dev/null 2>&1 || gcloud ... create` hides why a step failed unless the create goes through `run`.
+- Workload Identity provider paths need the project NUMBER; Google rejects project ids there (so `GCP_PROJECT_NUMBER` is typed once).
+- An `uses: ...@<ref>` in a caller workflow and its `shared_ref:` must be the same ref (a test checks this).
 - GitHub allows either `secrets: inherit` or an explicit `secrets:` block in one caller job, not both.
+
+## Code style
+
+Comments explain intent and important assumptions, not what the command does.
 
 ## Documentation duties
 

@@ -155,7 +155,7 @@ check "nothing outside apps root" test "$(tree "$T/home" | tr -d " ")" = "./.git
 
 # ---------------- render.py --tfvars ----------------
 V="$T/vm"; cp -r "$FIX" "$V"
-printf 'GCP_PROJECT=my-proj-123\nGCP_SERVICE_ACCOUNT=deploy@my-proj-123.iam.gserviceaccount.com\n' >>"$V/gcp.env"
+printf 'GCP_PROJECT=my-proj-123\n' >>"$V/gcp.env"
 cat >>"$V/common.env" <<'EOT'
 VM_IMAGE=projects/cos-cloud/global/images/cos-117-18613-164-1
 VM_TIMEZONE=Europe/Rome
@@ -172,9 +172,17 @@ cp -r "$FIX" "$T/g4"; rm "$T/g4/gcp.env"
 refuse "missing gcp.env"        "${RENDER[@]}" --instance "$T/g4" --app vaultwarden --get GCP_ZONE
 check "tfvars ok"       "${RENDER[@]}" --instance "$V" --tfvars
 check "tfvars apps_root" test "$("${RENDER[@]}" --instance "$V" --tfvars 2>/dev/null | python3 -c 'import json,sys;print(json.load(sys.stdin)["apps_root"])')" = "/mnt/disks/vault-1-data/apps"
-check "tfvars: login role goes to GCP_SERVICE_ACCOUNT" test "$("${RENDER[@]}" --instance "$V" --tfvars 2>/dev/null | python3 -c 'import json,sys;print(json.load(sys.stdin)["deploy_service_account"])')" = "deploy@my-proj-123.iam.gserviceaccount.com"
-cp -r "$V" "$T/vnosa"; sed -i '/^GCP_SERVICE_ACCOUNT=/d' "$T/vnosa/gcp.env"
-refuse "tfvars needs GCP_SERVICE_ACCOUNT" "${RENDER[@]}" --instance "$T/vnosa" --tfvars
+check "tfvars: the login role goes to the derived deploy account" test "$("${RENDER[@]}" --instance "$V" --tfvars 2>/dev/null | python3 -c 'import json,sys;print(json.load(sys.stdin)["deploy_service_account"])')" = "vault-1-deploy@my-proj-123.iam.gserviceaccount.com"
+cp -r "$V" "$T/vlong"; sed -i 's/^VM_NAME=.*/VM_NAME=a-very-long-vm-name-xxxx/' "$T/vlong/common.env"
+refuse "tfvars: VM_NAME too long for the derived account names" "${RENDER[@]}" --instance "$T/vlong" --tfvars
+# values we can derive are not read from gcp.env any more: each old key is refused there, with the allowed keys listed
+for old in GCP_WIF_PROVIDER GCP_SERVICE_ACCOUNT GCP_INFRA_WIF_PROVIDER GCP_INFRA_SERVICE_ACCOUNT TF_STATE_BUCKET TF_STATE_PREFIX; do
+  cp -r "$V" "$T/vold"; echo "$old=x" >>"$T/vold/gcp.env"
+  refuse "gcp.env no longer takes $old" "${RENDER[@]}" --instance "$T/vold" --tfvars; rm -rf "$T/vold"
+done
+cp -r "$V" "$T/vold"; echo "TF_STATE_BUCKET=x" >>"$T/vold/gcp.env"
+check "the refusal lists what gcp.env takes" bash -c "python3 -I scripts/render.py --instance '$T/vold' --tfvars 2>&1 | grep -q 'allowed: GCP_PROJECT, GCP_PROJECT_NUMBER, GCP_ZONE, VM_SERVICE_ACCOUNT'"
+rm -rf "$T/vold"
 check "tfvars content"  test "$("${RENDER[@]}" --instance "$V" --tfvars 2>/dev/null | python3 -c 'import json,sys;d=json.load(sys.stdin);print(d["vm_name"],d["data_disk_gb"],d["deletion_protection"],d["admin_members"])')" = "vault-1 20 True []"
 check "tfvars: VM account from gcp.env"  bash -c "cp -r \"$V\" \"$T/vsa\"; echo VM_SERVICE_ACCOUNT=vm-run@p.iam.gserviceaccount.com >>\"$T/vsa/gcp.env\"; python3 -I scripts/render.py --instance \"$T/vsa\" --tfvars | python3 -c \"import json,sys;print(json.load(sys.stdin)[\\\"service_account\\\"])\" | grep -qx vm-run@p.iam.gserviceaccount.com"
 refuse "tfvars without VM settings" "${RENDER[@]}" --instance "$FIX" --tfvars
@@ -212,7 +220,6 @@ check "setup: one script block only" test "$(grep -c '^```bash$' "$T/setup1.md")
 check "setup: writes and prints the whole gcp.env" grep -q '^cat > gcp.env <<EOF$' "$T/setup1.md"
 check "setup script is valid bash" bash -n "$T/setup.sh"
 check "setup: project creation commands are printed, commented" test "$(grep -c '^# gcloud projects create "\$PROJECT"' "$T/setup.sh")" = 1
-check "setup: no live project creation" test "$(grep -c '^ *gcloud projects create\|^ *gcloud billing projects link' "$T/setup.sh")" = 0
 FAKE="$T/fakebin"; mkdir -p "$FAKE"
 cat >"$FAKE/gcloud" <<'EOT'
 #!/bin/bash
@@ -247,6 +254,7 @@ run_setup() { # run_setup NAME SCRIPT [VAR=value ...]: runs the script in its ow
 }
 check "setup explains the optional VM account" grep -q 'OPTIONAL: a service account for the VM' "$T/setup.sh"
 run_setup vmsa-off "$T/setup.sh" X=1
+check "setup (default): never creates a project or links billing" test "$(grep -c 'projects create\|billing projects link' "$T/vmsa-off.log")" = 0
 check "setup (default): script succeeds"                         test -s "$T/vmsa-off/gcp.env"
 check "setup (default): no VM service account is created"       test "$(grep -c 'service-accounts create vault-1-vm' "$T/vmsa-off.log")" = 0
 check "setup (default): gcp.env has the commented VM account"    grep -q '^#VM_SERVICE_ACCOUNT=vault-1-vm@my-proj-123.iam.gserviceaccount.com$' "$T/vmsa-off/gcp.env"
@@ -266,8 +274,63 @@ check "setup (named in gcp.env): gcp.env has the live line"      grep -q '^VM_SE
 run_setup vmsa-named-off "$T/setupv.sh" CREATE_VM_SA=false
 check "setup (named, CREATE_VM_SA=false): not created"           test "$(grep -c 'service-accounts create vm-run' "$T/vmsa-named-off.log")" = 0
 check "setup (named in gcp.env): both accounts may use it"       test "$(grep -c 'add-iam-policy-binding vm-run@my-proj-123.iam.gserviceaccount.com.*roles/iam.serviceAccountUser' "$T/vmsa-named.log")" = 2
-check "setup derives names"    grep -q '^GCP_SERVICE_ACCOUNT=vault-1-deploy@my-proj-123.iam.gserviceaccount.com$' "$T/setup.sh"
-check "setup derives provider" grep -q '^GCP_WIF_PROVIDER=projects/\$NUMBER/locations/global/workloadIdentityPools/github/providers/acme-my-apps$' "$T/setup.sh"
+# --- stops at the first problem, with a message, and writes no gcp.env
+cat >"$FAKEOK/gcloud-fail" <<'EOT'
+#!/bin/bash
+echo "$*" >>"$FAKE_LOG"
+case "$*" in
+  "projects describe"*) echo 123456789; exit 0;;
+  "billing projects describe"*) echo "${FAKE_BILLING-True}"; exit 0;;
+  "services enable"*) [ "${FAKE_ERR-}" = OK ] && exit 0; echo "${FAKE_ERR-ERROR: Billing must be enabled for activation of service(s)}" >&2; exit 1;;
+  "storage buckets describe"*) exit 1;;
+  "storage buckets create"*) echo "${FAKE_BUCKET_ERR-}" >&2; [ -z "${FAKE_BUCKET_ERR-}" ] || exit 1;;
+  "iam service-accounts describe"*) exit 1;;
+esac
+exit 0
+EOT
+chmod +x "$FAKEOK/gcloud-fail"
+FAKEFAIL="$T/fakefail"; mkdir -p "$FAKEFAIL"; cp "$FAKEOK/gcloud-fail" "$FAKEFAIL/gcloud"
+run_fail() { # run_fail NAME [VAR=value ...]
+  local name="$1"; shift; mkdir -p "$T/$name"; FAKE_LOG="$T/$name.log"; : >"$FAKE_LOG"
+  (cd "$T/$name" && env FAKE_LOG="$FAKE_LOG" PATH="$FAKEFAIL:$PATH" "$@" bash "$T/setup.sh" >"$T/$name.out" 2>&1); echo $? >"$T/$name.rc"
+}
+run_fail stop-enable X=1
+check "setup stops when a command fails"                  test "$(cat "$T/stop-enable.rc")" != 0
+check "setup says it stopped and at which step"           grep -q 'STOPPED. This step failed: 1. Switching on the Google APIs' "$T/stop-enable.out"
+check "setup shows which command"                         grep -q 'gcloud services enable compute.googleapis.com' "$T/stop-enable.out"
+check "setup shows Google's own error text"               grep -q '| ERROR: Billing must be enabled for activation of service(s)' "$T/stop-enable.out"
+check "setup explains a billing error and the fix"        grep -q 'Billing is not linked to the project' "$T/stop-enable.out"
+check "setup runs nothing after the failed command"       test "$(grep -c 'iam service-accounts create' "$T/stop-enable.log")" = 0
+check "setup writes no gcp.env after a failure"           test ! -e "$T/stop-enable/gcp.env"
+# each kind of error gets its own plain explanation
+hintcase() { # hintcase NAME "what Google printed" "expected explanation"
+  run_fail "hint-$1" "FAKE_ERR=$2"
+  check "setup explains: $1" grep -q "$3" "$T/hint-$1.out"
+  check "setup stops (no gcp.env): $1" test ! -e "$T/hint-$1/gcp.env"
+}
+hintcase permission "ERROR: PERMISSION_DENIED: caller does not have permission" "may not do this in project my-proj-123"
+hintcase api-off "ERROR: API [iam.googleapis.com] has not been used in project 1 before or it is disabled" "still switched off"
+hintcase org-policy "ERROR: Constraint constraints/iam.workloadIdentityPoolProviders violated" "organization policy blocks this"
+hintcase signin "ERROR: Reauthentication required." "sign-in is missing or expired"
+hintcase quota "ERROR: Quota exceeded for quota metric" "quota or rate limit"
+hintcase unknown "ERROR: something nobody has seen" "No known cause matches"
+run_fail hint-bucket "FAKE_ERR=OK" "FAKE_BUCKET_ERR=HTTPError 409: The requested bucket name is not available. The bucket namespace is shared by all users of the system."
+check "setup explains a taken bucket name"                grep -q 'bucket name is taken by someone else' "$T/hint-bucket.out"
+check "setup says the bucket name follows the project id" grep -q 'derived from the project id (<project>-tfstate)' "$T/hint-bucket.out"
+check "setup explains a deleted pool or provider"         grep -q 'workload-identity-pools undelete github' "$T/setup.sh"
+run_fail stop-billing FAKE_BILLING=False
+check "setup stops when billing is off"                   test "$(cat "$T/stop-billing.rc")" != 0
+check "setup explains the billing problem and the fix"    grep -q 'Billing is not enabled for the project "my-proj-123"' "$T/stop-billing.out"
+check "setup gives the billing link command"              grep -q 'gcloud billing projects link "my-proj-123" --billing-account=<BILLING_ACCOUNT_ID>' "$T/stop-billing.out"
+check "setup does nothing else when billing is off"       test "$(grep -vc '^projects describe\|^billing projects describe' "$T/stop-billing.log")" = 0
+run_fail warn-billing FAKE_BILLING=
+check "setup only warns when billing cannot be read"      grep -q 'could not read the billing status' "$T/warn-billing.out"
+check "setup derives the deploy account"   grep -q 'service-accounts create vault-1-deploy --project "\$PROJECT"' "$T/setup.sh"
+check "setup derives the infra account"    grep -q 'service-accounts create vault-1-infra --project "\$PROJECT"' "$T/setup.sh"
+check "setup derives the provider from the repository" grep -q 'providers create-oidc acme-my-apps ' "$T/setup.sh"
+check "setup binds the account to this repository only" grep -q 'workloadIdentityPools/github/attribute.repository/acme/my-apps' "$T/setup.sh"
+check "setup prints the project number" grep -q '^GCP_PROJECT_NUMBER=\$NUMBER$' "$T/setup.sh"
+check "setup prints no value the pipeline can derive" test "$(grep -c '^GCP_WIF_PROVIDER\|^GCP_SERVICE_ACCOUNT\|^GCP_INFRA\|^TF_STATE' "$T/setup.sh")" = 0
 check "setup restricts to repo" grep -q "assertion.repository == \"acme/my-apps\"" "$T/setup.sh"
 check "setup bucket and region" grep -q 'buckets create gs://my-proj-123-tfstate .*--location europe-west1 ' "$T/setup.sh"
 check "setup --no-infra"       test "$("${SETUP[@]}" --no-infra 2>/dev/null | grep -c 'TF_STATE_BUCKET\|compute.admin\|-infra')" = 0
@@ -280,19 +343,20 @@ refuse "VM_SERVICE_ACCOUNT in common.env is refused (belongs in gcp.env)" "${REN
 cp -r "$GS" "$T/gsx"; echo 'VM_SERVICE_ACCOUNT=' >>"$T/gsx/gcp.env"
 check "an empty VM_SERVICE_ACCOUNT in gcp.env means none" "${RENDER[@]}" --instance "$T/gsx" --gcp-setup --repo acme/my-apps
 check "tfvars service_account default empty" test "$("${RENDER[@]}" --instance "$V" --tfvars 2>/dev/null | python3 -c 'import json,sys;print(repr(json.load(sys.stdin)["service_account"]))')" = "''"
-printf 'GCP_SERVICE_ACCOUNT=ci-deploy@my-proj-123.iam.gserviceaccount.com\nTF_STATE_BUCKET=my-own-bucket\nGCP_WIF_PROVIDER=projects/42/locations/global/workloadIdentityPools/mypool/providers/myprov\n' >>"$GS/gcp.env"
-"${SETUP[@]}" 2>/dev/null >"$T/setup2.md"
-check "setup keeps your values" grep -q '^GCP_SERVICE_ACCOUNT=ci-deploy@my-proj-123.iam.gserviceaccount.com$' "$T/setup2.md"
-check "setup keeps your bucket" grep -q '^TF_STATE_BUCKET=my-own-bucket$' "$T/setup2.md"
-check "setup does not create your bucket" test "$(grep -c 'buckets create\|buckets update' "$T/setup2.md")" = 0
-check "setup still grants your bucket" grep -q 'buckets add-iam-policy-binding gs://my-own-bucket' "$T/setup2.md"
-check "setup keeps your provider (number)" grep -q '^GCP_WIF_PROVIDER=projects/42/locations/global/workloadIdentityPools/mypool/providers/myprov$' "$T/setup2.md"
-check "setup checks the project number" grep -q 'NUMBER" = 42' "$T/setup2.md"
+cp -r "$GS" "$T/gsn"; echo 'GCP_PROJECT_NUMBER=999999999999' >>"$T/gsn/gcp.env"
+"${RENDER[@]}" --instance "$T/gsn" --gcp-setup --repo acme/my-apps 2>/dev/null | awk '/^```bash$/{n++; next} /^```$/{if(n==1) exit} n==1' >"$T/setupn.sh"
+check "setup checks the project number you gave" grep -q 'NUMBER" = 999999999999' "$T/setupn.sh"
+mkdir -p "$T/numwrong"; (cd "$T/numwrong" && env FAKE_LOG="$T/numwrong.log" PATH="$FAKEOK:$PATH" bash "$T/setupn.sh" >"$T/numwrong.out" 2>&1); echo $? >"$T/numwrong.rc"
+check "setup stops when the number you gave is wrong" test "$(cat "$T/numwrong.rc")" != 0
+check "setup says which number is right" grep -q 'has GCP_PROJECT_NUMBER=999999999999, but project my-proj-123 has number 123456789' "$T/numwrong.out"
+check "setup creates nothing after a wrong number" test "$(grep -c 'iam service-accounts create' "$T/numwrong.log")" = 0
 refuse "setup needs --repo"    "${RENDER[@]}" --instance "$GS" --gcp-setup
 refuse "setup bad --repo"      "${RENDER[@]}" --instance "$GS" --gcp-setup --repo 'a b;c'
 refuse "setup needs project"   "${RENDER[@]}" --instance "$FIX" --gcp-setup --repo acme/my-apps
-cp -r "$FIX" "$T/gs2"; printf 'GCP_PROJECT=my-proj-123\nGCP_SERVICE_ACCOUNT=ci@other-proj.iam.gserviceaccount.com\n' >>"$T/gs2/gcp.env"
-refuse "setup account of another project" "${RENDER[@]}" --instance "$T/gs2" --gcp-setup --repo acme/my-apps
+for old in GCP_WIF_PROVIDER GCP_SERVICE_ACCOUNT GCP_INFRA_WIF_PROVIDER GCP_INFRA_SERVICE_ACCOUNT TF_STATE_BUCKET TF_STATE_PREFIX; do
+  cp -r "$GS" "$T/gs2"; echo "$old=x" >>"$T/gs2/gcp.env"
+  refuse "setup: gcp.env no longer takes $old" "${RENDER[@]}" --instance "$T/gs2" --gcp-setup --repo acme/my-apps; rm -rf "$T/gs2"
+done
 cp -r "$FIX" "$T/gs3"; printf 'GCP_PROJECT=my-proj-123\n' >>"$T/gs3/gcp.env"; sed -i 's/^VM_NAME=.*/VM_NAME=a-very-long-vm-name-xxxx/' "$T/gs3/common.env"
 refuse "setup name too long"   "${RENDER[@]}" --instance "$T/gs3" --gcp-setup --repo acme/my-apps
 
@@ -300,33 +364,40 @@ refuse "setup name too long"   "${RENDER[@]}" --instance "$T/gs3" --gcp-setup --
 PF="$T/pf"; cp -r "$FIX" "$PF"
 cat >>"$PF/gcp.env" <<'EOT'
 GCP_PROJECT=my-proj-123
-GCP_WIF_PROVIDER=projects/42/locations/global/workloadIdentityPools/github/providers/acme-my-apps
-GCP_SERVICE_ACCOUNT=vault-1-deploy@my-proj-123.iam.gserviceaccount.com
+GCP_PROJECT_NUMBER=123456789012
 EOT
-check "preflight (deploy only)" "${RENDER[@]}" --instance "$PF" --preflight-checks
-check "preflight deploy-only has no infra checks" test "$("${RENDER[@]}" --instance "$PF" --preflight-checks 2>/dev/null | python3 -c 'import json,sys;print(sorted({c["identity"] for c in json.load(sys.stdin)["checks"]}))')" = "['deploy']"
-refuse "preflight needs the settings" "${RENDER[@]}" --instance "$FIX" --preflight-checks
-cp -r "$PF" "$T/pf2"
-cat >>"$T/pf2/gcp.env" <<'EOT'
-GCP_INFRA_WIF_PROVIDER=projects/42/locations/global/workloadIdentityPools/github/providers/acme-my-apps
-GCP_INFRA_SERVICE_ACCOUNT=vault-1-infra@my-proj-123.iam.gserviceaccount.com
-TF_STATE_BUCKET=my-bucket
-TF_STATE_PREFIX=vault-1
-EOT
-"${RENDER[@]}" --instance "$T/pf2" --preflight-checks >"$T/pf2.json" 2>/dev/null
-check "preflight with infra" test "$(python3 -c 'import json;print(sorted({c["identity"] for c in json.load(open("'"$T"'/pf2.json"))["checks"]}))')" = "['deploy', 'infra']"
-cp -r "$T/pf2" "$T/pf3"; sed -i '/^TF_STATE_PREFIX=/d' "$T/pf3/gcp.env"
-refuse "preflight: partial infra settings" "${RENDER[@]}" --instance "$T/pf3" --preflight-checks
+PFC=("${RENDER[@]}" --repo acme/my-apps --preflight-checks)
+check "preflight (deploy only)" "${PFC[@]}" --instance "$PF"
+check "preflight deploy-only has no infra checks" test "$("${PFC[@]}" --instance "$PF" 2>/dev/null | python3 -c 'import json,sys;print(sorted({c["identity"] for c in json.load(sys.stdin)["checks"]}))')" = "['deploy']"
+check "preflight signs in with the derived provider and account" test "$("${PFC[@]}" --instance "$PF" 2>/dev/null | python3 -c 'import json,sys;s=json.load(sys.stdin)["settings"];print(s["deploy_wif"],s["deploy_sa"])')" = "projects/123456789012/locations/global/workloadIdentityPools/github/providers/acme-my-apps vault-1-deploy@my-proj-123.iam.gserviceaccount.com"
+refuse "preflight needs the settings" "${PFC[@]}" --instance "$FIX"
+refuse "preflight needs --repo" "${RENDER[@]}" --instance "$PF" --preflight-checks
+cp -r "$PF" "$T/pf3"; sed -i '/^GCP_PROJECT_NUMBER=/d' "$T/pf3/gcp.env"
+refuse "preflight needs the project number" "${PFC[@]}" --instance "$T/pf3"
+check "the missing-number message says where to get it" bash -c "python3 -I scripts/render.py --instance '$T/pf3' --repo acme/my-apps --preflight-checks 2>&1 | grep -q \"GCP_PROJECT_NUMBER is missing in gcp.env. The setup script prints it\""
+"${PFC[@]}" --instance "$PF" --vm-stage >"$T/pf2.json" 2>/dev/null
+check "preflight with a VM stage checks the infra account too" test "$(python3 -c 'import json;print(sorted({c["identity"] for c in json.load(open("'"$T"'/pf2.json"))["checks"]}))')" = "['deploy', 'infra']"
+check "preflight: the state bucket is derived" grep -q 'storage/v1/b/my-proj-123-tfstate/' "$T/pf2.json"
+# --derived: what the workflows read
+DER=("${RENDER[@]}" --repo acme/my-apps --derived)
+check "derived: all names" test "$("${DER[@]}" --instance "$PF" 2>/dev/null | python3 -c 'import json,sys;d=json.load(sys.stdin);print(d["wif"],d["deploy_sa"],d["infra_sa"],d["bucket"],d["prefix"])')" = "projects/123456789012/locations/global/workloadIdentityPools/github/providers/acme-my-apps vault-1-deploy@my-proj-123.iam.gserviceaccount.com vault-1-infra@my-proj-123.iam.gserviceaccount.com my-proj-123-tfstate vault-1"
+refuse "derived needs the project number" "${DER[@]}" --instance "$T/pf3"
+refuse "derived needs --repo" "${RENDER[@]}" --instance "$PF" --derived
+refuse "derived rejects a bad --repo" "${RENDER[@]}" --instance "$PF" --derived --repo 'a b;c'
+cp -r "$PF" "$T/pf4"; sed -i 's/^VM_NAME=.*/VM_NAME=a-very-long-vm-name-xxxx/' "$T/pf4/common.env"
+refuse "derived: VM_NAME too long for the account names" "${DER[@]}" --instance "$T/pf4"
+cp -r "$PF" "$T/pf5"; sed -i 's/^GCP_PROJECT_NUMBER=.*/GCP_PROJECT_NUMBER=my-proj-123/' "$T/pf5/gcp.env"
+refuse "derived: the number must be digits (a project id is not accepted)" "${DER[@]}" --instance "$T/pf5"
 # the runner, against a local stand-in for the Google APIs
 cat >"$T/grants-ok.json" <<'EOT'
 {"grants": {"/v1/projects/my-proj-123:testIamPermissions": ["iap.tunnelInstances.accessViaIAP","compute.projects.get","compute.instances.create","compute.disks.create","compute.firewalls.create"],
             "/instances/vault-1/testIamPermissions": ["compute.instances.get","compute.instances.osAdminLogin"],
-            "/storage/v1/b/my-bucket/": ["storage.objects.get","storage.objects.list","storage.objects.create","storage.objects.delete"]}}
+            "/storage/v1/b/my-proj-123-tfstate/": ["storage.objects.get","storage.objects.list","storage.objects.create","storage.objects.delete"]}}
 EOT
 cat >"$T/grants-bad.json" <<'EOT'
 {"grants": {"/v1/projects/my-proj-123:testIamPermissions": ["compute.projects.get","compute.instances.create"],
             "/instances/vault-1/testIamPermissions": 404,
-            "/storage/v1/b/my-bucket/": 403}}
+            "/storage/v1/b/my-proj-123-tfstate/": 403}}
 EOT
 for scenario in ok bad; do
   python3 "$HERE/mock_google.py" "$T/port-$scenario" "$T/grants-$scenario.json" & echo $! >>"$T/mockpids"
@@ -357,6 +428,26 @@ else
   echo "skipped: Prettier format check (npx or network not available)"
 fi
 check "no workflow uses the broken '&& empty-string ||' expression idiom" test "$(grep -rEc "&& ('|\")('|\") \|\|" "$SHARED/.github" "$SHARED/examples" | awk -F: '{n+=$2} END{print n+0}')" = 0
+check "no workflow reads a value the pipeline derives" test "$(grep -rc 'GCP_WIF_PROVIDER\|GCP_SERVICE_ACCOUNT\|GCP_INFRA\|TF_STATE_' "$SHARED/.github" "$SHARED/examples/instance-repo/.github" | awk -F: '{n+=$2} END{print n+0}')" = 0
+# the setup workflow's own shell: a broken gcp.env puts its cause in the run summary and fails; a good one prints the script
+SETUPSH="$T/setup-step.sh"
+python3 -c "import yaml,sys;d=yaml.safe_load(open(sys.argv[1]));print([s for s in d['jobs']['setup']['steps'] if s.get('name','').startswith('Write the commands')][0]['run'])" "$SHARED/.github/workflows/setup.yml" >"$SETUPSH"
+run_setup_step() { # run_setup_step NAME INSTANCE_DIR
+  local d="$T/ss-$1"; mkdir -p "$d/rt"; ln -sfn "$2" "$d/instance"; ln -sfn "$SHARED" "$d/shared"; : >"$d/summary.md"
+  (cd "$d" && env GITHUB_ACTIONS=true REPO=acme/my-apps WITH_INFRA=true RUNNER_TEMP="$d/rt" GITHUB_STEP_SUMMARY="$d/summary.md" bash "$SETUPSH" >"$d/out.txt" 2>&1); echo $? >"$d/rc"
+}
+cp -r "$FIX" "$T/ssbad"; printf 'GCP_PROJECT=__FILL_ME__\n' >>"$T/ssbad/gcp.env"
+run_setup_step bad "$T/ssbad"
+check "setup step fails on a broken gcp.env"                test "$(cat "$T/ss-bad/rc")" != 0
+check "setup step: the summary says it could not print"     grep -q 'The setup instructions could not be printed' "$T/ss-bad/summary.md"
+check "setup step: the summary shows the cause"             grep -q 'GCP_PROJECT is still __FILL_ME__' "$T/ss-bad/summary.md"
+check "setup step: the summary has no annotation prefix"    test "$(grep -c '::error::\|^error: ' "$T/ss-bad/summary.md")" = 0
+check "setup step: the log still shows the cause"           grep -q 'GCP_PROJECT is still __FILL_ME__' "$T/ss-bad/out.txt"
+cp -r "$FIX" "$T/ssok"; printf 'GCP_PROJECT=my-proj-123\n' >>"$T/ssok/gcp.env"
+run_setup_step ok "$T/ssok"
+check "setup step succeeds on a good gcp.env"               test "$(cat "$T/ss-ok/rc")" = 0
+check "setup step prints the script into the summary"       grep -q 'Google Cloud setup for `acme/my-apps`' "$T/ss-ok/summary.md"
+check "setup step: no failure text on success"              test "$(grep -c 'could not be printed' "$T/ss-ok/summary.md")" = 0
 check "setup.yml turns with_infra into the --no-infra flag in the shell" grep -q 'flag="--no-infra"' "$SHARED/.github/workflows/setup.yml"
 
 # ---------------- AUTOVAR_ variables, data and logs folders ----------------
@@ -402,5 +493,9 @@ refuse "ensure-dir: dotdot"    bash "$APPLY" "$T/vw.bundle" --apps-root "$ROOT" 
 mkdir -p "$T/real"; ln -s "$T/real" "$DISK/linked"
 refuse "ensure-dir: symlinked parent" bash "$APPLY" "$T/vw.bundle" --apps-root "$ROOT" --app vaultwarden --owner org/a --ensure-dir "$DISK/linked/x"
 
+# every caller workflow names the SAME shared ref in `uses:` and in `shared_ref`, and all files use one ref
+refs="$(for f in "$SHARED"/examples/instance-repo/.github/workflows/*.yml; do
+  grep -o '^    uses: my-org/deploy/.*@[^ ]*' "$f" | sed 's/.*@//' ; grep -o '^      shared_ref: .*' "$f" | sed 's/.*: //'; done | sort -u)"
+check "caller workflows use one shared ref everywhere (now: main)" test "$refs" = main
 echo "passed: $pass   failed: $failn"
 [ "$failn" = 0 ]

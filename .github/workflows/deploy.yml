@@ -69,7 +69,9 @@ jobs:
           # assign first: a failure inside echo "$(...)" would not stop the step
           vm="$(get VM_NAME)"; zone="$(get GCP_ZONE)"; root="$(get APPS_ROOT)"
           data="$(get DATA_ROOT)"; logs="$(get LOGS_ROOT)"
-          wif="$(get GCP_WIF_PROVIDER)"; sa="$(get GCP_SERVICE_ACCOUNT)"
+          # the Workload Identity provider and the deploy account are derived, never typed
+          names="$(python3 -I shared/scripts/render.py --instance instance --repo "$GITHUB_REPOSITORY" --derived)"
+          wif="$(jq -er .wif <<<"$names")"; sa="$(jq -er .deploy_sa <<<"$names")"
           { echo "vm=$vm"; echo "zone=$zone"; echo "root=$root"; echo "data=$data"; echo "logs=$logs"; echo "wif=$wif"; echo "sa=$sa"; } >> "$GITHUB_OUTPUT"
 
       - name: Which secrets reached this job (names only)

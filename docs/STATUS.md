@@ -1,15 +1,16 @@
 # Status
 
-Where the project stands. Update it in the same change as the work. Last updated: 2026-12-19.
+Where the project stands. Update it in the same change as the work. Last updated: 2026-12-25.
 
-## Done and covered by `tests/run.sh` (190 checks at the time of writing)
+## Done and covered by `tests/run.sh` (256 checks at the time of writing)
 
 - Renderer: profiles, placeholders (`${NAME}`, `${secrets.NAME}`, `${sq.NAME}`, `$${`), `%include`, modes, value-rules,
   env-file escaping, verbatim compose files, value precedence, `AUTOVAR_` provided variables, `DATA_ROOT` / `LOGS_ROOT` /
   `LOGS_MOUNT`, reserved-prefix refusal.
 - `render.py --get`, `--tfvars` (validated VM settings, image family, optional VM service account, login role to
-  `GCP_SERVICE_ACCOUNT`), `--gcp-setup` (single idempotent script, derived names, custom values kept, commented optional
-  VM service account, project-not-found message and commented project-creation commands), `--preflight-checks`.
+  the derived deploy account), `--gcp-setup` (single idempotent script, every name derived, commented optional
+  VM service account, step headings and friendly error explanations, project-not-found message and commented project-creation commands),
+  `--derived` (all derived names as JSON, what the workflows read), `--preflight-checks --repo OWNER/REPO [--vm-stage]`.
 - `apply-config.sh`: guard rails, `--ensure-dir` for data and log folders.
 - `preflight-run.py` against a local fake Google API (`tests/mock_google.py`), including `--before-vm`.
 - Workflow files parse as YAML; the secret-merge jq logic was run on sample data.
@@ -53,4 +54,4 @@ Where the project stands. Update it in the same change as the work. Last updated
    then **Provision Everything**. Record what fails in this file and fix it with tests where possible.
 2. Add `terraform validate` and a `terraform plan` against the scratch project before tagging a release.
 3. Add the vault profile's compose file (needs the owner's file), then run a full deploy of that app.
-4. Tag a first release and pin it from an instance repo.
+4. Tag a first release and switch the instance repos from `main` back to it (they follow `main` for now, so a push to the shared repo reaches every instance).

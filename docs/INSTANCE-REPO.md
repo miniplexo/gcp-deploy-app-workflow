@@ -3,12 +3,12 @@
 An instance repo is a private GitHub repository that says **what to deploy and with which values**. It holds no scripts.
 The shared repo (this one) provides the workflows, profiles and Terraform. A ready-to-copy template is in
 `examples/instance-repo/`. This document is the specification of what an instance repo contains; it describes the
-version of the shared repo you pin, so link to it at your pinned tag.
+version of the shared repo you pin, so link to it at the ref your workflows use (`main` for now).
 
 ## Layout
 
 ```
-gcp.env                          Google settings (project, zone, access, state, optional VM service account)
+gcp.env                          Google settings (project, project number, zone, optional VM service account)
 common.env                       VM definition and values shared by all apps
 apps/<app>/app.yaml              optional: profile: <profile name>
 apps/<app>/app.env               values of that app only
@@ -26,18 +26,19 @@ characters. Renaming the folder makes a new app (new `data/` and `logs/` folders
 ## The files
 
 ### `gcp.env` (Google settings, the only file that may hold them)
-One `KEY=value` per line. Set only `GCP_PROJECT` and `GCP_ZONE` to start; **1. Print Setup Instructions** prints the complete file with every
-other value derived by convention. A value you set is always kept as written, so you can customize any of them.
+One `KEY=value` per line. Set `GCP_PROJECT` and `GCP_ZONE` to start; the setup script prints the complete file (it adds the project number).
+Nothing else is typed: the Workload Identity provider, the deploy, infra and VM accounts, and the state bucket and prefix are **derived** on every
+run from these, `VM_NAME` and the repository name, in one function (`derive_names` in `render.py`), so the setup script, the workflows, the access
+checks and Terraform always agree. The derived names are `<VM_NAME>-deploy|infra|vm@<project>.iam.gserviceaccount.com`, pool `github`,
+provider = the repository name (`owner/repo` becomes `owner-repo`), bucket `<project>-tfstate`, state prefix `VM_NAME`.
 
 | Key | Meaning |
 |---|---|
 | `GCP_PROJECT`, `GCP_ZONE` | where the VM lives |
-| `GCP_WIF_PROVIDER`, `GCP_SERVICE_ACCOUNT` | the deploy identity: Workload Identity provider and service account used for IAP SSH |
-| `GCP_INFRA_WIF_PROVIDER`, `GCP_INFRA_SERVICE_ACCOUNT` | the identity that creates the VM (Terraform); separate from the deploy one |
-| `TF_STATE_BUCKET`, `TF_STATE_PREFIX` | Terraform state in Google Cloud Storage; the bucket may be in another project and is never created by the setup if you named it |
+| `GCP_PROJECT_NUMBER` | the numeric project number, printed by the setup script. It cannot be derived: Workload Identity rejects project ids, and the sign-in needs it before any login. Look it up with `gcloud projects describe <project> --format='value(projectNumber)'` |
 | `VM_SERVICE_ACCOUNT` | optional service account the VM runs as; leave unset for a VM with no Google credentials. Run the setup script with `CREATE_VM_SA=true` to create it and have the printed `gcp.env` carry this line (`VM_SA_ROLES` lists the roles it gets, none by default) |
 
-These keys are refused in `common.env`, `app.env` and any other file.
+These keys are refused in `common.env`, `app.env` and any other file. Any other key in `gcp.env` (including the old `GCP_WIF_PROVIDER`, `GCP_SERVICE_ACCOUNT`, `GCP_INFRA_*` and `TF_STATE_*`) is refused: delete the line. `VM_NAME` may have at most 23 characters, because the account names are derived from it.
 
 ### `common.env` (values shared by all apps)
 | Key | Meaning |
@@ -96,14 +97,15 @@ sensitive apps in their own repository.
 | **3. Provision VM** | Terraform creates or updates the VM; the plan is printed first | manual |
 | **4. Deploy Apps** | deploys all apps or the one named (`app`), `adopt` takes over an existing folder with no `.owner` file | manual |
 
-Each caller file pins the shared repo twice: in `uses: <owner>/<shared>/.github/workflows/<name>.yml@<tag>` and
-`shared_ref: <tag>`. Use the same tag in all five files and bump it through a reviewed pull request. To manage the VM yourself,
+Each caller file names the shared repo ref twice: in `uses: <owner>/<shared>/.github/workflows/<name>.yml@<ref>` and
+`shared_ref: <ref>`. For now the ref is `main`: every change pushed to the shared repo reaches your next run. Use the same ref in
+all five files. When you want stability, switch to a release tag or commit and bump it through a reviewed pull request. To manage the VM yourself,
 delete the `vm` job from `provision-everything.yml`, pass `vm_stage: false` to `access`, and in your `setup.yml` add `with_infra: false` to the call of the shared setup workflow (the pipeline's `setup` job has no such input).
 
 ## First run, step by step
 
-1. Create the instance repo from `examples/instance-repo/`; replace `my-org/deploy` and the tag in all five workflow files.
-2. Put `GCP_PROJECT` and `GCP_ZONE` in `gcp.env`; fill `VM_NAME` and the `VM_*` values in `common.env`; add the apps and their secrets.
+1. Create the instance repo from `examples/instance-repo/`; replace `my-org/deploy` in all five workflow files (and the ref, once you move from `main` to a tag).
+2. Put `GCP_PROJECT` and `GCP_ZONE` in `gcp.env` (the setup adds `GCP_PROJECT_NUMBER`); fill `VM_NAME` and the `VM_*` values in `common.env`; add the apps and their secrets.
 3. Run **Provision Everything**. On a fresh project it fails at the access check; the run summary shows one script.
 4. In Google Cloud Shell save the script as `setup-gcp.sh` and run `bash setup-gcp.sh` (safe to run again). It writes and prints the complete
    `gcp.env`; replace the file in the repository and commit. If the project does not exist, the script has commented commands to create it.

@@ -3,9 +3,9 @@
 # (disk size, machine type, image) and does nothing otherwise. The plan is printed to the run summary first.
 # It runs in the (optionally reviewed) Environment `infra`.
 #
-# State: Google Cloud Storage. The instance repo supplies the bucket and prefix as Environment/repository
-# variables TF_STATE_BUCKET and TF_STATE_PREFIX; access is the Workload Identity Federation login
-# (vars GCP_INFRA_WIF_PROVIDER / GCP_INFRA_SERVICE_ACCOUNT). No key file or static credential is used.
+# State: Google Cloud Storage. The bucket (<project>-tfstate), the prefix (VM_NAME), the Workload Identity provider and
+# the infra account are all derived (render.py --derived) from GCP_PROJECT, GCP_PROJECT_NUMBER, VM_NAME and the repository:
+# nothing is typed. No key file or static credential is used.
 name: infra
 on:
   workflow_call:
@@ -50,11 +50,12 @@ jobs:
         run: |
           set -euo pipefail
           python3 shared/scripts/render.py --instance instance --tfvars > "$RUNNER_TEMP/vm.tfvars.json"
-          get() { python3 shared/scripts/render.py --instance instance --get "$1"; }
           # assign first: a failure inside echo "$(...)" would not stop the step
-          project="$(jq -r .project "$RUNNER_TEMP/vm.tfvars.json")"
-          wif="$(get GCP_INFRA_WIF_PROVIDER)"; sa="$(get GCP_INFRA_SERVICE_ACCOUNT)"
-          bucket="$(get TF_STATE_BUCKET)"; prefix="$(get TF_STATE_PREFIX)"
+          project="$(jq -er .project "$RUNNER_TEMP/vm.tfvars.json")"
+          # the provider, the infra account and the state location are derived, never typed
+          names="$(python3 shared/scripts/render.py --instance instance --repo "$GITHUB_REPOSITORY" --derived)"
+          wif="$(jq -er .wif <<<"$names")"; sa="$(jq -er .infra_sa <<<"$names")"
+          bucket="$(jq -er .bucket <<<"$names")"; prefix="$(jq -er .prefix <<<"$names")"
           { echo "project=$project"; echo "wif=$wif"; echo "sa=$sa"; echo "bucket=$bucket"; echo "prefix=$prefix"; } >> "$GITHUB_OUTPUT"
 
       - uses: google-github-actions/auth@v3
@@ -73,8 +74,6 @@ jobs:
           PREFIX: "${{ steps.vars.outputs.prefix }}"
         run: |
           set -euo pipefail
-          [[ "$BUCKET" =~ ^[a-z0-9][a-z0-9._-]{2,62}$ ]] || { echo "TF_STATE_BUCKET is missing or invalid"; exit 1; }
-          [[ "$PREFIX" =~ ^[A-Za-z0-9._/-]{1,100}$ ]] || { echo "TF_STATE_PREFIX is missing or invalid"; exit 1; }
           terraform init -input=false -backend-config="bucket=$BUCKET" -backend-config="prefix=$PREFIX"
 
       - name: Plan

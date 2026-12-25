@@ -27,7 +27,7 @@ The instance repo has five small workflow files. Each step is a workflow you can
 | Workflow | What it does | Runs on |
 |---|---|---|
 | **Provision Everything** | the default: runs 2, 3 and 4 in order; if access is not ready it fails and runs 1 to print the commands | push to `main`, manual (inputs: `app`, `adopt`) |
-| **1. Print Setup Instructions** | prints the Google commands and the complete `gcp.env`; needs no Google access and does not fail | manual |
+| **1. Print Setup Instructions** | prints the Google commands and the complete `gcp.env`; needs no Google access; if `gcp.env` or `common.env` has a problem it fails and the run summary shows the cause | manual |
 | **2. Check Access** | read-only: asks Google which permissions each account has, lists what is missing with the fix commands | manual |
 | **3. Provision VM** | Terraform: creates the VM if it is missing, applies changed VM settings (disk size, machine type, image), otherwise does nothing; the plan is printed first | manual |
 | **4. Deploy Apps** | every app one after the other, or the one you name; no access check or VM step, so it is the quick redeploy | manual |
@@ -35,13 +35,13 @@ The instance repo has five small workflow files. Each step is a workflow you can
 On a fresh project the first **Provision Everything** run is meant to fail at the access check: run the script it printed in
 Cloud Shell, commit the `gcp.env` it prints, run again. The run is green only when the deploys succeeded.
 To manage the VM yourself, delete the `vm` job from `provision-everything.yml`, pass `vm_stage: false` to `access` and, in the instance's `setup.yml`, `with_infra: false` to the shared setup workflow (the pipeline's `setup` job itself has no such input).
-Every file pins the shared repo's tag, so a bump touches all five (let Renovate do it).
+Every file names the shared repo's ref, currently `main` (a tag, e.g. `v1`, later), so changing it touches all five.
 
 ## What the deploy does
 
 1. The `deploy` stage calls `deploy.yml` once per app, one after the other.
-2. The runner checks out the instance repo and this repo (at the pinned ref), reads `VM_NAME`, `GCP_ZONE`, the resolved
-   `APPS_ROOT` and the Google identity settings from `gcp.env` (`render.py --get`, validated) and renders the app into a bundle. Only this step sees the secrets.
+2. The runner checks out the instance repo and this repo (at that ref), reads `VM_NAME`, `GCP_ZONE`, the resolved
+   `APPS_ROOT` and the Google names (`render.py --get` and `--derived`, validated; the provider and the deploy account are derived, not read) and renders the app into a bundle. Only this step sees the secrets.
 3. It signs in to Google Cloud with Workload Identity Federation and opens one IAP SSH session. `apply-config.sh`
    and the bundle travel on **stdin**, never on a command line, and are removed from the VM and the runner afterwards.
 4. On the VM (under a lock, one deployment per VM at a time) `apply-config.sh` writes `APPS_ROOT/<app>/`, then
@@ -54,7 +54,7 @@ Every file pins the shared repo's tag, so a bump touches all five (let Renovate 
 | Output path | A file's path under `profiles/<p>/files/` (or the app's own `files/`) is its path under `APPS_ROOT/<app>/`. |
 | Fragments | A name starting with `_` is never written; it can be pulled in with `%include _name A=value`. |
 | Overrides | A file at the same relative path in the app's own `files/` replaces the profile's file. |
-| Values | `defaults.env` (profile) < `common.env` (instance) < `apps/<app>/app.env`. One `KEY=value` per line. The Google keys (`GCP_*`, `TF_STATE_*`) exist only in `gcp.env` and are refused anywhere else. |
+| Values | `defaults.env` (profile) < `common.env` (instance) < `apps/<app>/app.env`. One `KEY=value` per line. The Google keys (`GCP_PROJECT`, `GCP_PROJECT_NUMBER`, `GCP_ZONE`, `VM_SERVICE_ACCOUNT`) exist only in `gcp.env` and are refused anywhere else. |
 | Placeholders | `${NAME}`, `${secrets.NAME}` (GitHub secret, case-insensitive), `${sq.NAME}` (one single-quoted shell word), `$${` (literal `${`). |
 | Required values | Every `${NAME}` must resolve, otherwise the render fails. `__FILL_ME__` fails if used. `KEY=` is blank on purpose. |
 | Modes | `.env*` files 600, everything else 644, unless a profile's `modes` file says otherwise (600, 640 or 644 only). |
@@ -68,14 +68,14 @@ Every file pins the shared repo's tag, so a bump touches all five (let Renovate 
 ## What an instance repo provides
 
 ```
-gcp.env                       GCP_PROJECT, GCP_ZONE and the Google access/state settings (only here)
+gcp.env                       GCP_PROJECT, GCP_PROJECT_NUMBER, GCP_ZONE (+ optional VM_SERVICE_ACCOUNT); only here
 common.env                    VM_NAME, APPS_ROOT (optional) and values shared by its apps
 apps/<app>/app.yaml           optional: "profile: <name>"
 apps/<app>/app.env            values of that app
 apps/<app>/files/...          optional: extra files, or replacements of profile files
 .github/workflows/*.yml          the callers: provision-everything, setup, check-access, provision-vm, deploy-apps (see examples/instance-repo/)
 ```
-The Google settings (`GCP_PROJECT`, `GCP_ZONE`, the Workload Identity provider, service accounts, state bucket) are not secrets and live in `gcp.env`, the only file that may hold them. See *Setting up a Google project* below.
+The Google settings (`GCP_PROJECT`, `GCP_PROJECT_NUMBER`, `GCP_ZONE`, optionally `VM_SERVICE_ACCOUNT`) are not secrets and live in `gcp.env`, the only file that may hold them. Everything else (the Workload Identity provider, the deploy, infra and VM accounts, the state bucket and prefix) is **derived** by the pipeline from those, `VM_NAME` and the repository name, so there is nothing to type and nothing to get wrong. See *Setting up a Google project* below.
 Secrets: whatever the apps reference as `${secrets.NAME}`, stored as GitHub secrets of the instance repo.
 **Two ways secrets reach the shared workflow, always merged:** the secrets passed with `secrets: inherit` (works inside one
 organization or enterprise) and the optional `ADDITIONAL_SECRETS_JSON` input, a JSON object of `{"NAME": "value"}`.
@@ -148,7 +148,8 @@ Everything is validated before anything is written; a bad bundle changes nothing
   instance repo's `main` (reviews, no force-push) and the `production` Environment (branch rule, reviewers). Prefer
   secrets in the Environment where your setup allows it (see the known limitation above: across personal-account
   repositories they have to be repository-level).
-- The shared repo is the supply chain for every instance: pin it by tag or commit in each instance, protect its tags,
+- The shared repo is the supply chain for every instance. The example instance follows `main` for now, so a push to `main`
+  reaches every instance on its next run, with its cloud credentials. Before relying on it, pin a tag or commit in each instance, protect the tags,
   and bump pins through reviewed pull requests. Run `tests/run.sh` before tagging.
 - The setup restricts the Workload Identity provider to the instance repository. Tighten it further to this workflow at
   an approved ref. For example (check the claim names in GitHub's OIDC documentation):
@@ -182,9 +183,9 @@ The instance repo declares the VM; this repo provides the Terraform and the work
   `APPS_ROOT` is relative to the data disk and `DATA_MOUNT` cannot be set, no secrets) and hands them to Terraform as JSON.
   The instance repo never supplies HCL.
 * **State**: Google Cloud Storage only (add other providers here by adding a backend and an input). The instance
-  repo sets `TF_STATE_BUCKET` and `TF_STATE_PREFIX` and its Google identity (`GCP_INFRA_WIF_PROVIDER`,
-  `GCP_INFRA_SERVICE_ACCOUNT`) in `gcp.env`; the identity signs in through Workload Identity Federation, no key file exists.
-  The bucket can be in another project than the VM. Terraform uses the infra identity for the state as well.
+  state lives in `gs://<project>-tfstate` under the prefix `VM_NAME`, and the infra account is `<VM_NAME>-infra@<project>.iam.gserviceaccount.com`
+  (all derived); it signs in through Workload Identity Federation, no key file exists.
+  Terraform uses the infra identity for the state as well.
   Use a separate `infra` Environment with required reviewers; this identity is more powerful than the deploy one.
 * **Run**: the `vm` stage applies on every run. The plan summary lists every delete/replace; a plan that would delete a disk
   fails. Disks also have `prevent_destroy`. A bigger `VM_DATA_DISK_GB` grows the disk and the boot script grows the filesystem;
@@ -209,12 +210,12 @@ A workflow cannot create its own Google access, so there is one manual step. The
 and the `preflight` workflow checks the result.
 
 1. Create a Google Cloud project and link billing (not automated).
-2. In the instance repo create `gcp.env` with `GCP_PROJECT` and `GCP_ZONE`, and set `VM_NAME` in `common.env`. Any other
-   Google setting you put in `gcp.env` (a bucket name, a service account) is kept as written.
+2. In the instance repo create `gcp.env` with `GCP_PROJECT` and `GCP_ZONE`, and set `VM_NAME` in `common.env` (at most 23 characters:
+   the account names `<VM_NAME>-deploy` and `-infra` are derived from it). The setup adds `GCP_PROJECT_NUMBER`; nothing else is needed.
 3. Run the workflow. The **access** stage fails (nothing is set up yet) and the **setup** job prints one script with your real values in the run summary. It needs no Google access.
 4. In Google Cloud Shell (with that project selected) save the whole script as a file and run it: `cloudshell edit setup-gcp.sh`,
    paste, save, then `bash setup-gcp.sh`. It enables the APIs, creates the service accounts, the Workload Identity pool and
-   provider (restricted to this repository), the state bucket and the role bindings, and can be run again safely. It also
+   provider (restricted to this repository), the state bucket and the role bindings, and can be run again safely. It prints a heading per step and stops at the first failing command. It then shows the step, the exact command, Google's own error text and a plain explanation of what that kind of error usually means (billing, permission, API not yet on, organization policy, expired sign-in, name taken, quota), and it writes `gcp.env` only when everything succeeded. It also
    has an optional service account for the VM behind one flag: run it with `CREATE_VM_SA=true` (and `VM_SA_ROLES="roles/..."` for the roles it needs, none by default). It ends by writing and printing the
    complete `gcp.env`: replace the file in the repository with it and commit.
 5. Run the workflow again. The **access** stage signs in as each account and asks Google which permissions it has
@@ -224,7 +225,7 @@ and the `preflight` workflow checks the result.
 6. The **vm** and **deploy** stages follow in the same run.
 
 Preflight checks: the deploy account (IAP tunnel, reading the project, logging in to the VM, using the VM's service account
-if you set one) and, when `gcp.env` has the infra settings, the infra account (creating the VM, disks and firewall rule, the
+if you set one) and, when a VM stage follows (`vm_stage`), the infra account (creating the VM, disks and firewall rule, the
 state bucket, using the VM's service account). The permission lists come from memory of what Terraform and `gcloud compute ssh`
 use and have not been run against a real project: if a real run needs another permission, add it to `render.py`
 (`preflight_checks`).
@@ -233,7 +234,6 @@ The infra workflow creates only the VM side: the VM, its two disks, the IAP fire
 never creates service accounts or changes project IAM. The VM runs without a service account unless you set
 `VM_SERVICE_ACCOUNT` (a `gcp.env` setting) to one you created yourself (run the setup script with `CREATE_VM_SA=true` to create it). The infra account
 therefore needs only `compute.instanceAdmin.v1` and `compute.securityAdmin` on the project plus access to the state bucket
-(not verified against a real plan yet: if Terraform names a missing permission, grant it). A state bucket you name in
-`gcp.env` is never created or changed by the setup, it only prints the access grant. Protect the infra Environment with reviewers anyway.
+(not verified against a real plan yet: if Terraform names a missing permission, grant it). Protect the infra Environment with reviewers anyway.
 Both accounts are bound to the whole repository (any workflow, branch or Environment of it); restricting by Environment is a possible hardening.
 The generated commands have not been run against a real project yet: read them before running.
